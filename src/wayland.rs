@@ -21,6 +21,7 @@ use smithay_client_toolkit::shell::xdg::window::{
     Window as XdgWindow, WindowConfigure, WindowDecorations, WindowHandler,
 };
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
+use smithay_client_toolkit::subcompositor::SubcompositorState;
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_keyboard::WlKeyboard;
@@ -39,9 +40,11 @@ use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use xkbcommon::xkb;
 
 mod selection;
+mod surfaces;
 mod text_input;
 
 use selection::Selections;
+use surfaces::Surfaces;
 use text_input::TextInput;
 
 use crate::app::Error;
@@ -76,9 +79,7 @@ pub(crate) struct Window {
     _shell: XdgShell,
     window: XdgWindow,
 
-    /// The surface's viewport, or `None` without `wp_viewporter`, in which
-    /// case the scale is always a whole number.
-    viewport: Option<WpViewport>,
+    viewport: WpViewport,
     fractional_scale: Option<WpFractionalScaleV1>,
 
     /// The logical size, from the last configure.
@@ -112,6 +113,7 @@ pub(crate) struct Window {
     cursor: Cursor,
     selections: Selections,
     text_input: TextInput,
+    surfaces: Surfaces,
 }
 
 impl Window {
@@ -132,17 +134,16 @@ impl Window {
             CompositorState::bind(&globals, &queue).map_err(|_| Error::Missing("wl_compositor"))?;
         let shell = XdgShell::bind(&globals, &queue).map_err(|_| Error::Missing("xdg_wm_base"))?;
         let shm = Shm::bind(&globals, &queue).map_err(|_| Error::Missing("wl_shm"))?;
-        let viewporter: Option<WpViewporter> = globals.bind(&queue, 1..=1, Silent).ok();
-
-        // a fractional scale needs a viewport to draw at, so without
-        // wp_viewporter una takes the whole-number scale
-        let fractional_manager: Option<WpFractionalScaleManagerV1> = viewporter
-            .as_ref()
-            .and_then(|_| globals.bind(&queue, 1..=1, Silent).ok());
+        let subcompositor =
+            SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &queue)
+                .map_err(|_| Error::Missing("wl_subcompositor"))?;
+        let viewporter: WpViewporter =
+            (globals.bind(&queue, 1..=1, Silent)).map_err(|_| Error::Missing("wp_viewporter"))?;
+        let fractional_manager: Option<WpFractionalScaleManagerV1> =
+            globals.bind(&queue, 1..=1, Silent).ok();
 
         let surface = compositor.create_surface(&queue);
-        let viewport = (viewporter.as_ref())
-            .map(|viewporter| viewporter.get_viewport(&surface, &queue, Silent));
+        let viewport = viewporter.get_viewport(&surface, &queue, Silent);
         let fractional_scale = (fractional_manager.as_ref())
             .map(|manager| manager.get_fractional_scale(&surface, &queue, FractionalScale));
         let window = shell.create_window(surface, WindowDecorations::RequestServer, &queue);
@@ -152,6 +153,7 @@ impl Window {
         let selections = Selections::bind(&globals, &queue);
         let text_input = TextInput::bind(&globals, &queue);
         let gl = Gl::new(&connection)?;
+        let surfaces = Surfaces::new(subcompositor, viewporter);
         Ok(Window {
             gl,
             connection,
@@ -181,6 +183,7 @@ impl Window {
             cursor: Cursor::Default,
             selections,
             text_input,
+            surfaces,
         })
     }
 
@@ -202,18 +205,11 @@ impl Window {
     /// next frame callback. Returns the buffer's size in pixels.
     pub(crate) fn begin_frame(&mut self) -> Result<(i32, i32), Error> {
         let (width, height) = self.size;
-        let buffer = match &self.viewport {
-            Some(viewport) => {
-                viewport.set_destination(width as i32, height as i32);
-                (physical(width, self.scale), physical(height, self.scale))
-            }
-            None => {
-                let factor = self.scale / ONE;
-                self.window.wl_surface().set_buffer_scale(factor as i32);
-                (width * factor, height * factor)
-            }
-        };
-        let buffer = (buffer.0 as i32, buffer.1 as i32);
+        self.viewport.set_destination(width as i32, height as i32);
+        let buffer = (
+            physical(width, self.scale) as i32,
+            physical(height, self.scale) as i32,
+        );
         let surface = self.window.wl_surface();
         surface.frame(&self.queue, FrameCallbackData(surface.clone()));
         self.gl.make_current(surface, buffer)?;

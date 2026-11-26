@@ -38,6 +38,11 @@ fn draw_box(boxes: &[Node], i: usize, metrics: Metrics, scene: &mut Scene) {
             scene.box_lines(rect.x, rect.y, rect.width, rect.height, border);
         }
     }
+    if let Some(placement) = node.surface.as_ref().and_then(|shown| shown.placement) {
+        scene.shapes.push(Shape::Hole {
+            rect: placement.hole,
+        });
+    }
     draw_text(node, metrics, scene);
     for child in children(boxes, i) {
         draw_box(boxes, child, metrics, scene);

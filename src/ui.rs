@@ -15,6 +15,7 @@ mod field;
 mod layout;
 mod route;
 mod scroll;
+mod surface;
 #[cfg(test)]
 pub(crate) mod test;
 mod widgets;
@@ -22,6 +23,7 @@ mod widgets;
 pub use chrome::{PanePart, PanesSignal};
 pub use field::FieldSignal;
 use route::{Route, Typed};
+use surface::Shown;
 pub use widgets::{ListSignal, Style, TabsSignal};
 
 /// The time `animate` takes to cover the range from 0 to 1.
@@ -213,6 +215,9 @@ impl Metrics {
 pub struct FrameInput {
     /// The window's size in pixels.
     pub window: Size,
+
+    /// The window's scale in 120ths, so 150 is a scale of 1.25.
+    pub scale: u32,
     pub metrics: Metrics,
 
     /// Milliseconds since the app started.
@@ -289,6 +294,9 @@ struct Node {
 
     /// The part of `rect` no clipping ancestor cuts off.
     visible: Rect,
+
+    /// The app-drawn pane this box shows.
+    surface: Option<Shown>,
 }
 
 impl Node {
@@ -317,6 +325,7 @@ impl Node {
             cursor: spec.cursor,
             rect: Rect::default(),
             visible: Rect::default(),
+            surface: None,
         }
     }
 }
@@ -426,6 +435,9 @@ fn hash(seed: u64, value: impl Hash) -> u64 {
 pub struct Ui {
     palette: Palette,
     window: Size,
+
+    /// The window's scale in 120ths.
+    scale: u32,
     metrics: Metrics,
     now_ms: u64,
     events: Vec<Event>,
@@ -477,6 +489,7 @@ impl Ui {
         Ui {
             palette: Palette::default(),
             window: none,
+            scale: 120,
             metrics: Metrics {
                 cell: none,
                 large_cell: none,
@@ -504,24 +517,34 @@ impl Ui {
     }
 
     /// Runs one frame of `build` and draws it. A frame with events is
-    /// built twice, and the second build, which gets no events, is drawn.
+    /// built again with no events, and so is a frame in which an
+    /// app-drawn pane changed size, and the last build is drawn.
     pub fn frame(&mut self, input: FrameInput, mut build: impl FnMut(&mut Ui)) -> Scene {
         let twice = !input.events.is_empty();
-        let (window, metrics, now_ms) = (input.window, input.metrics, input.now_ms);
+        let (window, scale, metrics, now_ms) =
+            (input.window, input.scale, input.metrics, input.now_ms);
         self.begin(input);
         build(self);
-        if twice {
-            self.finish();
+        self.finish();
+        let mut again = |ui: &mut Ui| {
             let input = FrameInput {
                 window,
+                scale,
                 metrics,
                 now_ms,
                 events: Vec::new(),
-                clipboard: self.clipboard.take(),
-                primary: self.primary.take(),
+                clipboard: ui.clipboard.take(),
+                primary: ui.primary.take(),
             };
-            self.begin(input);
-            build(self);
+            ui.begin(input);
+            build(ui);
+            ui.finish();
+        };
+        if twice {
+            again(self);
+        }
+        if self.surface_resized() {
+            again(self);
         }
         self.end()
     }
@@ -530,6 +553,7 @@ impl Ui {
     /// and opens the root box.
     fn begin(&mut self, input: FrameInput) {
         self.window = input.window;
+        self.scale = input.scale;
         self.metrics = input.metrics;
         self.now_ms = input.now_ms;
         self.events = input.events;
@@ -549,9 +573,12 @@ impl Ui {
         self.boxes[self.parent].look.fill = Some(self.palette.background);
     }
 
-    /// Lays the build out and draws it.
+    /// Draws the last build.
     fn end(&mut self) -> Scene {
-        self.finish();
+        if self.surface_resized() {
+            self.requests.again = true;
+        }
+        self.place_surfaces();
         draw::draw(&self.last, self.metrics)
     }
 

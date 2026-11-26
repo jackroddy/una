@@ -6,6 +6,7 @@ mod input;
 mod paint;
 mod panes;
 mod scene;
+mod surface;
 mod text;
 mod theme;
 mod ui;
@@ -17,6 +18,7 @@ pub use input::{Button, Chord, Cursor, Event, Key, KeyEvent, Modifier, Mods};
 pub use paint::Painter;
 pub use panes::{Axis, Boundary, ContentId, Direction, Drop, Node, Pane, PaneTree, Side, Tab};
 pub use scene::{Face, Filter, ImageId, Scene, Shape};
+pub use surface::{Buffer, Format, Surface, SurfaceSignal};
 pub use text::{Font, Fonts, Glyph, columns, fit, tail};
 pub use theme::{Palette, Rgba, SHADOW, Settings, Theme, mix};
 pub use ui::{

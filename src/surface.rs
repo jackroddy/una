@@ -1,0 +1,636 @@
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
+use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
+
+use crate::grid::Rect;
+use crate::ui::Signal;
+
+/// A scale of 1, in 120ths.
+const ONE: u32 = 120;
+
+/// How many released buffers the free list keeps for reuse.
+const FREE_KEPT: usize = 8;
+
+/// Memory the compositor released, kept for the next `Buffer::new` of its
+/// size.
+static FREE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
+
+/// The numbers of the surfaces the app dropped, for the `wayland` module
+/// to destroy.
+static DROPPED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+static NEXT_NUMBER: AtomicU64 = AtomicU64::new(1);
+
+/// The order of the bytes of one pixel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    /// Bytes in the order red, green, blue, alpha, with alpha premultiplied.
+    /// Where the compositor lacks this order, una swaps the red and blue
+    /// bytes before it shows the buffer.
+    Rgba,
+
+    /// Bytes in the order blue, green, red, alpha, with alpha premultiplied.
+    Bgra,
+}
+
+/// Pixels in shared memory. It is `Send`, so a worker thread can fill it.
+pub struct Buffer {
+    memory: Memory,
+    width: u32,
+    height: u32,
+    format: Format,
+}
+
+impl Buffer {
+    /// A buffer of `width` by `height` pixels. Memory reused from a buffer
+    /// the compositor released still holds that buffer's pixels.
+    ///
+    /// # Panics
+    ///
+    /// When the system cannot make or map the memory.
+    pub fn new(width: u32, height: u32, format: Format) -> Buffer {
+        let len = width as usize * 4 * height as usize;
+        let reused = {
+            let mut free = lock(&FREE);
+            let found = free.iter().position(|memory| memory.len == len);
+            found.map(|index| free.swap_remove(index))
+        };
+        let memory = reused.unwrap_or_else(|| {
+            Memory::new(len).unwrap_or_else(|error| panic!("cannot make a pixel buffer: {error}"))
+        });
+        Buffer {
+            memory,
+            width,
+            height,
+            format,
+        }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The bytes from one row to the next.
+    pub fn stride(&self) -> usize {
+        self.width as usize * 4
+    }
+
+    pub fn pixels(&mut self) -> &mut [u8] {
+        self.memory.bytes()
+    }
+
+    pub(crate) fn format(&self) -> Format {
+        self.format
+    }
+
+    /// Swaps the first and third byte of every pixel, which turns `Rgba`
+    /// into `Bgra` and back.
+    pub(crate) fn swap_red_blue(&mut self) {
+        for pixel in self.memory.bytes().as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        self.format = match self.format {
+            Format::Rgba => Format::Bgra,
+            Format::Bgra => Format::Rgba,
+        };
+    }
+
+    pub(crate) fn into_memory(self) -> Memory {
+        self.memory
+    }
+
+    pub(crate) fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
+/// A mapped memory file.
+pub(crate) struct Memory {
+    file: OwnedFd,
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the mapping belongs to this value alone, and only `&mut self`
+// reaches its bytes
+unsafe impl Send for Memory {}
+
+impl Memory {
+    fn new(len: usize) -> rustix::io::Result<Memory> {
+        let file = memfd_create("una-buffer", MemfdFlags::CLOEXEC)?;
+        ftruncate(&file, len as u64)?;
+        if len == 0 {
+            return Ok(Memory {
+                file,
+                ptr: NonNull::dangling(),
+                len,
+            });
+        }
+
+        // SAFETY: a new shared mapping of a file this value owns, at no
+        // fixed address, so it overlaps no other memory
+        let ptr = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                ProtFlags::READ | ProtFlags::WRITE,
+                MapFlags::SHARED,
+                &file,
+                0,
+            )
+        }?;
+        let ptr = NonNull::new(ptr.cast()).expect("mmap does not return null");
+        Ok(Memory { file, ptr, len })
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: `ptr` is a live mapping of `len` bytes, or dangling with
+        // a length of 0, and `&mut self` keeps any other borrow out
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+
+    pub(crate) fn file(&self) -> BorrowedFd<'_> {
+        self.file.as_fd()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        if self.len > 0 {
+            // SAFETY: the mapping made in `new`, unmapped once, with no
+            // borrow of its bytes left as `self` is going
+            let _ = unsafe { munmap(self.ptr.as_ptr().cast(), self.len) };
+        }
+    }
+}
+
+/// Puts memory the compositor released on the free list.
+pub(crate) fn recycle(memory: Memory) {
+    let mut free = lock(&FREE);
+    if free.len() == FREE_KEPT {
+        free.remove(0);
+    }
+    free.push(memory);
+}
+
+/// The numbers of the surfaces dropped since the last call.
+pub(crate) fn take_dropped() -> Vec<u64> {
+    std::mem::take(&mut *lock(&DROPPED))
+}
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One app-drawn pane. The app keeps it for as long as the pane lives.
+pub struct Surface {
+    number: u64,
+    asked: Arc<Mutex<Asked>>,
+}
+
+/// What the app last asked of a surface.
+#[derive(Default)]
+pub(crate) struct Asked {
+    /// The buffer waiting to be shown.
+    pub buffer: Option<Buffer>,
+
+    /// The size of the buffer last presented.
+    pub size: (u32, u32),
+
+    /// The part of the buffer that fills the pane, as x, y, width and
+    /// height in buffer pixels.
+    pub view: Option<[f64; 4]>,
+}
+
+impl Default for Surface {
+    fn default() -> Surface {
+        Surface::new()
+    }
+}
+
+impl Surface {
+    pub fn new() -> Surface {
+        Surface {
+            number: NEXT_NUMBER.fetch_add(1, Ordering::Relaxed),
+            asked: Arc::default(),
+        }
+    }
+
+    /// Shows `buffer` from the next frame on.
+    pub fn present(&mut self, buffer: Buffer) {
+        let mut asked = lock(&self.asked);
+        asked.size = buffer.size();
+        asked.buffer = Some(buffer);
+    }
+
+    /// Which part of the buffer fills the pane, in buffer pixels.
+    pub fn view(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        lock(&self.asked).view = Some([x, y, width, height]);
+    }
+
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
+
+    pub(crate) fn asked(&self) -> Arc<Mutex<Asked>> {
+        self.asked.clone()
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        lock(&DROPPED).push(self.number);
+    }
+}
+
+/// What `Ui::surface` built.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SurfaceSignal {
+    pub signal: Signal,
+
+    /// The pane's size in pixels.
+    pub size: (u32, u32),
+
+    /// The size differs from the last frame's.
+    pub resized: bool,
+}
+
+/// Where a pane's surface goes in one frame.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Placement {
+    /// The surface's position in the window, in logical units.
+    pub at: (i32, i32),
+
+    /// The pixels of the window left clear: those the buffer covers, and
+    /// one more on each side inside the clip.
+    pub hole: Rect,
+
+    /// The part of the buffer shown, as x, y, width and height in buffer
+    /// pixels.
+    pub source: [f64; 4],
+
+    /// The size the source is shown at, in logical units.
+    pub destination: (i32, i32),
+}
+
+/// What one frame does with one surface.
+pub(crate) struct SurfaceFrame {
+    pub number: u64,
+
+    /// Where the surface goes, or `None` to hide it.
+    pub placement: Option<Placement>,
+
+    /// A buffer presented since the last frame.
+    pub buffer: Option<Buffer>,
+}
+
+/// The step a pane's surface is placed and sized in at `scale` 120ths, as
+/// physical pixels and as logical units: the least logical length that is
+/// a whole number of pixels.
+fn step(scale: u32) -> (i32, i32) {
+    let common = gcd(scale, ONE);
+    ((scale / common) as i32, (ONE / common) as i32)
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// The part of a pane's box its content fills: from the first whole step
+/// at or after the box's start, a whole number of steps long, and inside
+/// the box. Empty when the box is narrower than that.
+pub(crate) fn content(rect: Rect, scale: u32) -> Rect {
+    let (pixels, _) = step(scale);
+    let (x, width) = snap(rect.x, rect.right(), pixels);
+    let (y, height) = snap(rect.y, rect.bottom(), pixels);
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// The first multiple of `step` at or after `start`, and the length from
+/// it to the last multiple at or before `end`, or 0.
+fn snap(start: i32, end: i32, step: i32) -> (i32, i32) {
+    let first = -(-start).div_euclid(step) * step;
+    let last = end.div_euclid(step) * step;
+    (first, (last - first).max(0))
+}
+
+/// Where the surface of a pane whose box is `rect` goes, with the box cut
+/// to `clip` by its clipping ancestors, a buffer of `buffer` pixels, and
+/// the app's `view` of it. `None` when no pixel of the buffer shows.
+pub(crate) fn placement(
+    rect: Rect,
+    clip: Rect,
+    buffer: (u32, u32),
+    view: Option<[f64; 4]>,
+    scale: u32,
+) -> Option<Placement> {
+    let content = content(rect, scale);
+    let [view_x, view_y, view_width, view_height] =
+        view.unwrap_or([0.0, 0.0, content.width as f64, content.height as f64]);
+    let step = step(scale);
+    let x = span(
+        (content.x, content.right()),
+        (clip.x, clip.right()),
+        buffer.0,
+        (view_x, view_width),
+        step,
+    )?;
+    let y = span(
+        (content.y, content.bottom()),
+        (clip.y, clip.bottom()),
+        buffer.1,
+        (view_y, view_height),
+        step,
+    )?;
+    Some(Placement {
+        at: (x.logical, y.logical),
+        hole: Rect {
+            x: x.pixel,
+            y: y.pixel,
+            width: x.length,
+            height: y.length,
+        },
+        source: [x.source, y.source, x.source_length, y.source_length],
+        destination: (x.destination, y.destination),
+    })
+}
+
+/// Where a surface goes along one axis.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Span {
+    logical: i32,
+    pixel: i32,
+
+    /// The pixels the buffer covers from `pixel` on.
+    length: i32,
+    source: f64,
+    source_length: f64,
+    destination: i32,
+}
+
+/// Where a surface goes along one axis: `content` and `clip` are the
+/// start and end pixels of the pane's content and of what shows of it,
+/// `buffer` the buffer's length, `view` the start and length in buffer
+/// pixels that fill the content, and `step` what `step` returns.
+fn span(
+    (content_start, content_end): (i32, i32),
+    (clip_start, clip_end): (i32, i32),
+    buffer: u32,
+    (view_start, view_length): (f64, f64),
+    (pixels, logical): (i32, i32),
+) -> Option<Span> {
+    let content_length = content_end - content_start;
+    let usable = view_length > 0.0 && view_length.is_finite() && view_start.is_finite();
+    if content_length <= 0 || !usable {
+        return None;
+    }
+
+    // the window pixels per buffer pixel
+    let zoom = content_length as f64 / view_length;
+    let first = view_start.max(0.0);
+    let last = (view_start + view_length).min(buffer as f64);
+    if last <= first {
+        return None;
+    }
+    let start = (content_start as f64 + (first - view_start) * zoom).max(clip_start as f64);
+    let end = (content_start as f64 + (last - view_start) * zoom).min(clip_end as f64);
+
+    // the tolerance keeps a whole pixel computed as 10.000000001 from
+    // moving to the next one
+    let start = (start - 1e-6).ceil() as i32;
+    let end = (end + 1e-6).floor() as i32;
+
+    // whole steps, as Hyprland rounds the window's position on the output
+    // and the surface's separately: a surface a whole number of pixels
+    // from the window's corner, and a whole number long, lands exactly
+    // where una put the hole and is drawn one texel per pixel
+    let (pixel, length) = snap(start, end, pixels);
+    if length == 0 {
+        return None;
+    }
+    let source = (view_start + (pixel - content_start) as f64 / zoom).max(0.0);
+    Some(Span {
+        logical: pixel / pixels * logical,
+        pixel,
+        length,
+        source,
+        source_length: (length as f64 / zoom).min(buffer as f64 - source),
+        destination: length / pixels * logical,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCALES: [u32; 4] = [120, 150, 180, 240];
+
+    #[test]
+    fn the_step_is_the_least_logical_length_that_is_whole_pixels() {
+        let steps = SCALES.map(step);
+        assert_eq!(steps, [(1, 1), (5, 4), (3, 2), (2, 1)]);
+    }
+
+    #[test]
+    fn content_starts_on_a_whole_step_is_whole_steps_long_and_stays_inside_the_box() {
+        for scale in SCALES {
+            let (pixels, _) = step(scale);
+            for x in -20..20 {
+                for width in 0..30 {
+                    let box_ = rect(x, 0, width, 10);
+                    let content = content(box_, scale);
+                    let at = format!("{x} wide {width} at {scale}");
+                    assert_eq!(content.x.rem_euclid(pixels), 0, "{at}");
+                    assert_eq!(content.width % pixels, 0, "{at}");
+                    assert!(content.x - x < pixels, "{at}");
+                    if content.width > 0 {
+                        assert!(content.x >= x && content.right() <= box_.right(), "{at}");
+                    }
+                    assert!(box_.right() - content.right() < 2 * pixels, "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_a_scale_of_one_and_a_quarter_content_starts_on_a_multiple_of_five_pixels() {
+        assert_eq!(content(rect(17, 17, 966, 716), 150), rect(20, 20, 960, 710));
+        assert_eq!(content(rect(17, 17, 966, 716), 120), rect(17, 17, 966, 716));
+        assert_eq!(content(rect(17, 17, 966, 716), 180), rect(18, 18, 963, 714));
+        assert_eq!(content(rect(17, 17, 966, 716), 240), rect(18, 18, 964, 714));
+    }
+
+    #[test]
+    fn a_box_narrower_than_one_step_gets_an_empty_pane() {
+        assert_eq!(content(rect(0, 0, 4, 10), 150).width, 0);
+        assert_eq!(content(rect(3, 0, 6, 10), 150).width, 0);
+        assert_eq!(content(rect(1, 0, 2, 10), 180).width, 0);
+        assert_eq!(
+            placement(rect(0, 0, 4, 10), WINDOW, (4, 10), None, 150),
+            None
+        );
+    }
+
+    fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    const WINDOW: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 1000,
+    };
+
+    #[test]
+    fn a_buffer_the_size_of_the_content_fills_it_one_texel_per_pixel() {
+        let box_ = rect(17, 17, 966, 716);
+        let placed = placement(box_, WINDOW, (960, 710), None, 150).unwrap();
+        assert_eq!(placed.at, (16, 16));
+        assert_eq!(placed.hole, rect(20, 20, 960, 710));
+        assert_eq!(placed.source, [0.0, 0.0, 960.0, 710.0]);
+        assert_eq!(placed.destination, (768, 568));
+    }
+
+    #[test]
+    fn a_buffer_smaller_than_the_pane_shows_the_whole_steps_it_covers() {
+        let placed = placement(rect(10, 10, 100, 80), WINDOW, (60, 50), None, 120).unwrap();
+        assert_eq!(placed.hole, rect(10, 10, 60, 50));
+        assert_eq!(placed.source, [0.0, 0.0, 60.0, 50.0]);
+        let placed = placement(rect(0, 0, 100, 80), WINDOW, (62, 50), None, 150).unwrap();
+        assert_eq!(placed.hole, rect(0, 0, 60, 50));
+        assert_eq!(placed.source, [0.0, 0.0, 60.0, 50.0]);
+        assert_eq!(placed.destination, (48, 40));
+    }
+
+    #[test]
+    fn a_buffer_larger_than_the_pane_is_cut_at_the_pane() {
+        let placed = placement(rect(10, 10, 100, 80), WINDOW, (300, 300), None, 120).unwrap();
+        assert_eq!(placed.hole, rect(10, 10, 100, 80));
+        assert_eq!(placed.source, [0.0, 0.0, 100.0, 80.0]);
+        assert_eq!(placed.destination, (100, 80));
+    }
+
+    #[test]
+    fn a_view_of_half_the_buffer_fills_the_pane_at_twice_the_size() {
+        let view = Some([20.0, 10.0, 50.0, 40.0]);
+        let placed = placement(rect(0, 0, 100, 80), WINDOW, (100, 80), view, 120).unwrap();
+        assert_eq!(placed.hole, rect(0, 0, 100, 80));
+        assert_eq!(placed.source, [20.0, 10.0, 50.0, 40.0]);
+        assert_eq!(placed.destination, (100, 80));
+        let placed = placement(rect(0, 0, 100, 80), WINDOW, (100, 80), view, 150).unwrap();
+        assert_eq!(placed.hole, rect(0, 0, 100, 80));
+        assert_eq!(placed.destination, (80, 64));
+    }
+
+    #[test]
+    fn a_view_past_the_buffers_edge_shows_only_the_buffer_and_never_asks_for_more() {
+        let view = Some([-25.0, 0.0, 50.0, 40.0]);
+        let placed = placement(rect(0, 0, 100, 80), WINDOW, (100, 80), view, 120).unwrap();
+        assert_eq!(placed.hole, rect(50, 0, 50, 80));
+        assert_eq!(placed.source, [0.0, 0.0, 25.0, 40.0]);
+        let view = Some([90.0, 70.0, 50.0, 40.0]);
+        let placed = placement(rect(0, 0, 100, 80), WINDOW, (100, 80), view, 120).unwrap();
+        assert_eq!(placed.hole, rect(0, 0, 20, 20));
+        assert_eq!(placed.source, [90.0, 70.0, 10.0, 10.0]);
+    }
+
+    #[test]
+    fn a_panned_view_starts_its_surface_on_the_next_whole_step() {
+        let view = Some([-2.0, 0.0, 100.0, 80.0]);
+        let placed = placement(rect(0, 0, 100, 80), WINDOW, (100, 80), view, 150).unwrap();
+        assert_eq!(placed.hole, rect(5, 0, 95, 80));
+        assert_eq!(placed.at, (4, 0));
+        assert_eq!(placed.source, [3.0, 0.0, 95.0, 80.0]);
+        assert_eq!(placed.destination, (76, 64));
+    }
+
+    #[test]
+    fn a_view_entirely_off_the_buffer_shows_nothing() {
+        let view = Some([200.0, 0.0, 50.0, 40.0]);
+        assert_eq!(
+            placement(rect(0, 0, 100, 80), WINDOW, (100, 80), view, 120),
+            None
+        );
+    }
+
+    #[test]
+    fn a_pane_cut_by_a_clipping_box_shows_the_whole_steps_inside_it() {
+        let clip = rect(0, 0, 50, 1000);
+        let placed = placement(rect(20, 0, 100, 80), clip, (100, 80), None, 120).unwrap();
+        assert_eq!(placed.hole, rect(20, 0, 30, 80));
+        assert_eq!(placed.source, [0.0, 0.0, 30.0, 80.0]);
+        let clip = rect(40, 0, 50, 1000);
+        let placed = placement(rect(20, 0, 100, 80), clip, (100, 80), None, 120).unwrap();
+        assert_eq!(placed.hole, rect(40, 0, 50, 80));
+        assert_eq!(placed.source, [20.0, 0.0, 50.0, 80.0]);
+        let clip = rect(0, 0, 52, 1000);
+        let placed = placement(rect(0, 0, 100, 80), clip, (100, 80), None, 150).unwrap();
+        assert_eq!(placed.hole, rect(0, 0, 50, 80));
+    }
+
+    #[test]
+    fn an_empty_buffer_or_pane_shows_nothing() {
+        assert_eq!(
+            placement(rect(0, 0, 10, 10), WINDOW, (0, 0), None, 120),
+            None
+        );
+        assert_eq!(
+            placement(rect(0, 0, 0, 10), WINDOW, (10, 10), None, 120),
+            None
+        );
+    }
+
+    #[test]
+    fn a_new_buffer_takes_released_memory_of_its_size() {
+        let mut buffer = Buffer::new(3, 2, Format::Rgba);
+        assert_eq!(buffer.stride(), 12);
+        assert_eq!(buffer.pixels().len(), 24);
+        buffer.pixels()[0] = 7;
+        recycle(buffer.into_memory());
+        let mut again = Buffer::new(2, 3, Format::Bgra);
+        assert_eq!(again.pixels()[0], 7);
+    }
+
+    #[test]
+    fn swapping_red_and_blue_turns_rgba_into_bgra() {
+        let mut buffer = Buffer::new(1, 1, Format::Rgba);
+        buffer.pixels().copy_from_slice(&[1, 2, 3, 4]);
+        buffer.swap_red_blue();
+        assert_eq!(buffer.pixels(), [3, 2, 1, 4]);
+        assert_eq!(buffer.format(), Format::Bgra);
+    }
+
+    #[test]
+    fn a_dropped_surface_is_listed_for_the_wayland_module_once() {
+        let surface = Surface::new();
+        let number = surface.number();
+        drop(surface);
+        assert!(take_dropped().contains(&number));
+        assert!(!take_dropped().contains(&number));
+    }
+}

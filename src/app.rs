@@ -140,6 +140,7 @@ impl App {
             }
             let input = FrameInput {
                 window: size,
+                scale: self.window.scale(),
                 metrics: metrics(&self.fonts),
                 now_ms: now,
                 events: self.window.take_events(),
@@ -170,6 +171,7 @@ impl App {
                 wake_at = Some(wake_at.map_or(at, |earlier| earlier.min(at)));
             }
             self.window.set_opaque_region(holes(&scene));
+            self.window.show_surfaces(self.ui.take_surfaces());
             (self.window.finish_frame()).unwrap_or_else(|error| panic!("{error}"));
             if requests.close {
                 return;

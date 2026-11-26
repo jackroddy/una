@@ -92,6 +92,7 @@ pub fn frames_with_selections(
     for (now_ms, events) in steps {
         let input = FrameInput {
             window,
+            scale: 120,
             metrics: metrics(),
             now_ms,
             events,
