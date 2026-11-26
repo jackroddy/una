@@ -46,6 +46,11 @@ impl Frame {
             .collect()
     }
 
+    /// Whether a box drawn has the text `text`.
+    pub fn shows(&self, text: &str) -> bool {
+        self.boxes.iter().any(|(shown, _)| shown == text)
+    }
+
     /// The signal of the first box whose text is `text`, from the build
     /// that got the frame's events. Panics if none has it.
     pub fn signal_of(&self, text: &str) -> Signal {

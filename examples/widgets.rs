@@ -1,4 +1,4 @@
-use una::{Length, Style};
+use una::{Answer, Choice, Entry, Length, Point, Style};
 
 const ROWS: usize = 100_000;
 
@@ -13,19 +13,27 @@ fn main() {
     let mut opened = None;
     let mut name = String::new();
     let mut entered = String::new();
+    let mut ran = String::from("nothing run from a menu yet");
+    let mut colour = 0;
+    let mut asking = false;
+    let mut answered = String::from("no answer yet");
     app.run(|ui| {
         ui.column(|ui| {
             ui.row(|ui| {
                 ui.label("Every widget of una");
                 ui.space(Length::Fill(1));
                 let id = ui.id("close");
-                if ui.icon_button(id, '\u{f0156}').clicked {
+                let close = ui.icon_button(id, '\u{f0156}');
+                ui.tooltip(close, "Close the window");
+                if close.clicked {
                     ui.close();
                 }
             });
             ui.separator();
             ui.row(|ui| {
-                if ui.button("Click").clicked {
+                let button = ui.button("Click");
+                ui.tooltip(button, "Counts the clicks");
+                if button.clicked {
                     clicks += 1;
                 }
                 ui.space(Length::Cells(1));
@@ -43,6 +51,86 @@ fn main() {
                     ui.button("Revert");
                 });
             });
+            ui.separator();
+            let file = [
+                Entry {
+                    chord: Some("ctrl+n"),
+                    ..Entry::new("New")
+                },
+                Entry {
+                    icon: Some('\u{f0193}'),
+                    chord: Some("ctrl+s"),
+                    ..Entry::new("Save")
+                },
+                Entry {
+                    available: false,
+                    ..Entry::new("Revert")
+                },
+                Entry {
+                    destructive: true,
+                    confirm: Some("Click again to delete"),
+                    ..Entry::new("Delete")
+                },
+            ];
+            let edit = [Entry::new("Cut"), Entry::new("Copy"), Entry::new("Paste")];
+            let colours = ["red", "green", "blue", "a long colour name"];
+            ui.row(|ui| {
+                if let Some(index) = ui.menu_button("File", &file) {
+                    ran = format!("ran {} from the File menu", file[index].label);
+                }
+                ui.space(Length::Cells(1));
+                let target = ui.button("Right click me");
+                let menu = ui.id("edit menu");
+                if let (true, Some(at)) = (target.right_clicked, target.at) {
+                    let at = Point {
+                        x: target.rect.x + at.0 as i32,
+                        y: target.rect.y + at.1 as i32,
+                    };
+                    ui.open_menu(menu, at);
+                }
+                if let Some(index) = ui.menu(menu, &edit) {
+                    ran = format!("ran {} from the right-click menu", edit[index].label);
+                }
+                ui.space(Length::Cells(1));
+                let id = ui.id("colour");
+                let dropdown = ui.dropdown(id, &colours, &mut colour);
+                ui.tooltip(dropdown, "Picks a colour");
+                ui.space(Length::Cells(1));
+                if ui.button("Quit…").clicked {
+                    asking = true;
+                }
+            });
+            ui.label(&ran);
+            ui.label(&format!("{}, {answered}", colours[colour]));
+            if asking {
+                let choices = [
+                    Choice {
+                        label: "Save and quit",
+                        key: 's',
+                        destructive: false,
+                    },
+                    Choice {
+                        label: "Quit without saving",
+                        key: 'q',
+                        destructive: true,
+                    },
+                    Choice {
+                        label: "Cancel",
+                        key: 'c',
+                        destructive: false,
+                    },
+                ];
+                let id = ui.id("quit");
+                let question = "Quit with unsaved changes?";
+                let detail = "notes.txt has changes";
+                if let Some(answer) = ui.dialog(id, question, detail, &choices) {
+                    asking = false;
+                    answered = match answer {
+                        Answer::Choice(index) => format!("answered {}", choices[index].label),
+                        Answer::Dismissed => "dismissed the dialog".to_string(),
+                    };
+                }
+            }
             ui.separator();
             let id = ui.id("name");
             let field = ui.field(id, &mut name, "type, paste or compose here");

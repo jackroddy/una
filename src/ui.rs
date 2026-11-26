@@ -13,6 +13,7 @@ mod chrome;
 mod draw;
 mod field;
 mod layout;
+mod overlay;
 mod route;
 mod scroll;
 mod surface;
@@ -22,6 +23,7 @@ mod widgets;
 
 pub use chrome::{PanePart, PanesSignal};
 pub use field::FieldSignal;
+pub use overlay::{Answer, Choice, Entry};
 use route::{Route, Typed};
 use surface::Shown;
 pub use widgets::{ListSignal, Style, TabsSignal};
@@ -471,6 +473,9 @@ pub struct Ui {
 
     /// The app's own pane modifier, which overrides the settings'.
     pane_modifier: Option<Modifier>,
+
+    /// The one menu that is open.
+    menu: Option<overlay::Menu>,
 }
 
 impl Default for Ui {
@@ -513,6 +518,7 @@ impl Ui {
             disabled: false,
             settings_pane_modifier: Modifier::Ctrl,
             pane_modifier: None,
+            menu: None,
         }
     }
 
@@ -599,6 +605,7 @@ impl Ui {
             roots: self.roots,
         };
         let builds = self.builds;
+        self.menu.take_if(|menu| menu.built != builds);
         self.state.retain(|_, slot| slot.touched.get() == builds);
         self.route.forget_missing(&self.last);
         if let Some(cursor) = self.route.cursor(&self.last) {

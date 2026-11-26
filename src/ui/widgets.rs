@@ -172,7 +172,7 @@ pub struct ListSignal {
 }
 
 /// `signal` with Enter or Space on the focused box counted as a click.
-fn click_or_key(signal: Signal) -> Signal {
+pub(super) fn click_or_key(signal: Signal) -> Signal {
     Signal {
         clicked: signal.clicked || signal.activated,
         ..signal
@@ -616,7 +616,7 @@ impl Ui {
 
     /// `spec` taking clicks and focus, with the style's looks for each
     /// state, unless inside `disabled`.
-    fn clickable<'a>(&self, spec: Spec<'a>) -> Spec<'a> {
+    pub(super) fn clickable<'a>(&self, spec: Spec<'a>) -> Spec<'a> {
         if self.disabled {
             return spec;
         }

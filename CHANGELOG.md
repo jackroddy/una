@@ -29,7 +29,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - Hover, press and focus looks. una picks a box's look from the hit test and fades from one look to the next. Text with no colour in its look is drawn in the palette's `foreground`.
 - `Event`, `KeyEvent`, `Key`, `Mods`, `Button` and `Cursor`, the input una takes, as plain data. `Chord::parse` reads a chord such as `ctrl+shift+p`.
 - Hit testing against the last frame's boxes, with the pointer captured by a press, double clicks, keyboard focus, Tab order, and typed text for a box that takes it.
-- `Layer`, for boxes drawn above the window's. A box on `Layer::Popup` or higher keeps the pointer from the boxes under it. While `Layer::Modal` has boxes, the layers below take no input.
+- `Layer`, for boxes drawn above the window's. A box on `Layer::Popup` or higher keeps the pointer from the boxes under it. A box there that takes no input passes the pointer to the nearest box it sits inside that does. While `Layer::Modal` has boxes, the layers below take no input.
 - `Ui::scroll`, a box whose content scrolls, and `Ui::rows`, which builds only the rows in view.
 - `Ui::frame`, which runs one frame. It builds a frame with events twice, so a click's change shows in the same frame. `Requests` holds what the app wants from the window after a frame, such as a cursor, a title or another frame.
 - Keyboard and pointer input from the Wayland seat. una reads keys with the compositor's keymap and repeats them at its rate and delay. A key's `Key` comes from its symbol with no modifier applied, and its text has dead keys composed. Positions are in physical pixels. One wheel notch, or 15 logical units of touchpad travel, scrolls by 1.0. A change of modifiers is an `Event::Mods`. When the pointer leaves while a button is held, una queues a release of the button before `PointerLeft`. una now needs `wl_shm`.
@@ -53,6 +53,13 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - una places and sizes a pane in whole steps: lengths that are whole numbers of both pixels and logical units. A step is 5 pixels at a scale of 1.25, 3 at 1.5 and 2 at 2. Hyprland then draws each buffer pixel on one screen pixel wherever the window sits. A pane starts on the first step inside its box and ends on the last, and the box shows the theme's background in the gap, up to 4 pixels on each side at 1.25.
 - `FrameInput` gains `scale`. When an app-drawn pane changes size, una builds the frame again, so the app can present a buffer of the new size in that frame.
 - `examples/canvas.rs`, a checkerboard of single pixels in a pane that pans and zooms with the pointer. `canvas --verify` reads a capture written by `grim -t ppm` and lists each pixel of the checkerboard that is wrong. It also says when an edge of the frame is missing or doubled.
+- Menus, built from boxes on `Layer::Popup` in the small style. `Ui::open_menu` opens a menu at a pixel position, and `Ui::menu` builds it while it is open and returns the entry that ran. One menu is open at a time. It closes on Escape, on a press outside it, when an entry runs, and when a frame does not build it. The arrow keys move the selection and Enter runs the selected entry. A menu is moved left or up to stay inside the window.
+- `Entry`, a menu entry. It can show an icon and a key chord, be greyed out, or be red. An entry with a confirm text shows that text after the first click and runs on the second.
+- `Ui::menu_button`, a button that opens a menu below itself, and `Ui::dropdown`, a button that shows the selected option and opens a menu of the options.
+- `Ui::dialog`, a question in the large style on `Layer::Modal`, over the window darkened by a black fill at 35% opacity. A click on a `Choice`, Enter on the selected one, or the choice's key returns an `Answer`. Escape returns `Answer::Dismissed`. The choices take no input for the first half second, so a key typed just before the dialog opened cannot answer it.
+- `Ui::tooltip`, which shows text below a box on `Layer::Tooltip` once the pointer has rested on the box for half a second. The text goes when the pointer leaves the box.
+- A menu or a dialog larger than the window is cut off at the window's edge and scrolls.
+- `examples/widgets.rs` shows a menu button, a right-click menu, a dropdown, a dialog and tooltips.
 
 ## [0.1.0] - 2026-11-26
 

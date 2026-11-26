@@ -75,10 +75,11 @@ impl Tree {
     }
 
     /// The topmost box at `at` that `wants` picks. A box on `Popup` or
-    /// higher stops the search whether or not it is picked.
+    /// higher stops the search whether or not it is picked, and passes
+    /// the hit to the nearest of its ancestors at `at` that is picked.
     fn hit(&self, at: (f64, f64), wants: impl Fn(&Node) -> bool) -> Id {
         let picked = |node: &Node| node.id != Id::NONE && wants(node);
-        (self.order.iter().rev())
+        let found = (self.order.iter().rev())
             .map(|&i| &self.boxes[i])
             .find(|node| {
                 // a layer root is the whole window and stops nothing
@@ -86,9 +87,17 @@ impl Tree {
                 (picked(node) || blocks)
                     && self.takes_input(node)
                     && node.visible.contains(at.0, at.1)
-            })
-            .filter(|node| picked(node))
-            .map_or(Id::NONE, |node| node.id)
+            });
+        let mut node = found;
+        while let Some(found) = node {
+            if picked(found) {
+                return found.id;
+            }
+            node = (found.parent)
+                .map(|parent| &self.boxes[parent])
+                .filter(|parent| parent.visible.contains(at.0, at.1));
+        }
+        Id::NONE
     }
 
     /// The boxes Tab moves through: those that take focus on the modal
@@ -527,6 +536,33 @@ mod tests {
         );
         let window = frames[1].signal_of("window");
         assert!(!window.clicked && !window.hovered);
+    }
+
+    #[test]
+    fn a_label_inside_a_clickable_popup_box_passes_the_click_to_it() {
+        let frames = frames(
+            WINDOW,
+            vec![(0, vec![]), (10, click((20.0, 10.0), 10))],
+            |ui| {
+                ui.leaf(button(ui, "window"));
+                ui.layer(Layer::Popup, |ui| {
+                    let row = Spec {
+                        float: Some(Point { x: 0, y: 0 }),
+                        ..button(ui, "row")
+                    };
+                    ui.group(row, |ui| {
+                        ui.leaf(Spec {
+                            text: "label",
+                            width: Length::Px(50),
+                            height: Length::Px(20),
+                            ..Spec::default()
+                        });
+                    });
+                });
+            },
+        );
+        assert!(frames[1].signal_of("row").clicked);
+        assert!(!frames[1].signal_of("window").clicked);
     }
 
     #[test]

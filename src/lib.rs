@@ -22,6 +22,7 @@ pub use surface::{Buffer, Format, Surface, SurfaceSignal};
 pub use text::{Font, Fonts, Glyph, columns, fit, tail};
 pub use theme::{Palette, Rgba, SHADOW, Settings, Theme, mix};
 pub use ui::{
-    Align, FieldSignal, Flow, FrameInput, Id, Layer, Length, ListSignal, Look, Metrics, PanePart,
-    PanesSignal, Requests, RowsSignal, Signal, Spec, Style, TabsSignal, Ui,
+    Align, Answer, Choice, Entry, FieldSignal, Flow, FrameInput, Id, Layer, Length, ListSignal,
+    Look, Metrics, PanePart, PanesSignal, Requests, RowsSignal, Signal, Spec, Style, TabsSignal,
+    Ui,
 };
