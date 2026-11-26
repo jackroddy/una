@@ -35,6 +35,10 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - Keyboard and pointer input from the Wayland seat. una reads keys with the compositor's keymap and repeats them at its rate and delay. A key's `Key` comes from its symbol with no modifier applied, and its text has dead keys composed. Positions are in physical pixels. One wheel notch, or 15 logical units of touchpad travel, scrolls by 1.0. A change of modifiers is an `Event::Mods`. When the pointer leaves while a button is held, una queues a release of the button before `PointerLeft`. una now needs `wl_shm`.
 - una sets the pointer's shape from the hovered box's `Cursor`, through `wp_cursor_shape` or else from the cursor theme.
 - `examples/events.rs`, which lists the last events the window got. The button in `examples/hello.rs` has a pressed look.
+- Widgets built from boxes, as functions on `Ui`: `row`, `column`, `space`, `label`, `button`, `icon_button`, `toggle`, `separator`, `tabs` and `list`. Enter or Space on a focused button or toggle counts as a click.
+- `Style`, the measurements and looks widgets are built in. `Style::small` uses the chrome face and rows 22 pixels high at an 18-pixel cell. `Style::large` uses the menu face and rows 40 pixels high at a 25-pixel cell. Both take their colours from the palette. Widgets inside `Ui::style` use the style it is given. Widgets inside `Ui::disabled` take no input and show the disabled look.
+- `Ui::list`, a list as many rows high as the app asks, which builds only the rows in view. The arrow keys, Home, End, Page Up and Page Down move the selection, Enter or a double click activates a row, and a scroll bar with a thumb to drag shows when the rows do not fit. `ListSignal` holds the row activated, and `TabsSignal` holds the tab whose close mark was clicked.
+- `examples/widgets.rs`, which shows every widget. `examples/hello.rs` is now the smallest app, built from `column`, `label` and `button`.
 
 ## [0.1.0] - 2026-11-26
 

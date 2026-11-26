@@ -15,8 +15,10 @@ mod route;
 mod scroll;
 #[cfg(test)]
 pub(crate) mod test;
+mod widgets;
 
 use route::Route;
+pub use widgets::{ListSignal, Style, TabsSignal};
 
 /// The time `animate` takes to cover the range from 0 to 1.
 const ANIMATE_MS: f32 = 100.0;
@@ -424,6 +426,12 @@ pub struct Ui {
     route: Route,
     requests: Requests,
     asked_close: Cell<bool>,
+
+    /// The style widgets are built in, set by `Ui::style`.
+    style: Style,
+
+    /// Widgets are built inside `Ui::disabled`.
+    disabled: bool,
 }
 
 impl Default for Ui {
@@ -459,6 +467,8 @@ impl Ui {
             route: Route::default(),
             requests: Requests::default(),
             asked_close: Cell::new(false),
+            style: Style::small(&Palette::default()),
+            disabled: false,
         }
     }
 
@@ -497,6 +507,8 @@ impl Ui {
         self.ids.clear();
         self.seeds.clear();
         self.seeds.push(0);
+        self.style = Style::small(&self.palette);
+        self.disabled = false;
         self.parent = self.push_root(Layer::Window);
         self.boxes[self.parent].look.fill = Some(self.palette.background);
     }

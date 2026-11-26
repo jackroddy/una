@@ -128,6 +128,15 @@ impl Ui {
         RowsSignal { signal, visible }
     }
 
+    /// Scrolls the `rows` box with this id so that `row` is at the top, or
+    /// as near it as the rows allow.
+    pub(super) fn scroll_rows_to(&mut self, id: Id, row: usize) {
+        let mut state = self.state::<RowsState>(id);
+        state.first = row;
+        state.carry = 0.0;
+        self.set_state(id, state);
+    }
+
     /// Scrolls the `rows` box with this id the least that brings `row` into view.
     pub fn scroll_to(&mut self, id: Id, row: usize) {
         let mut state = self.state::<RowsState>(id);
