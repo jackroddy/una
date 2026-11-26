@@ -1,0 +1,11 @@
+[package]
+name = "una"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Jack Roddy <jack.w.roddy@gmail.com>"]
+repository = "https://github.com/jackroddy/una"
+description = "A UI kit for Wayland apps: one window, panes on a monospace grid, and widgets. Not functional yet."
+exclude = ["CLAUDE.md"]
+
+[dependencies]

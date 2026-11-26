@@ -1,0 +1,48 @@
+# una
+
+una, uniform native apps, is a UI kit for Jack's graphical apps. It gives
+an app one window, panes and tabs laid out on a monospace grid, and
+widgets such as menus and dialogs. The app draws what goes inside each
+pane. decade, acre-gui, falx-gui, kata and a future foam-gui are the apps
+it is built for, and polish on una should reach all of them.
+
+Design rationale that the code does not state lives in foam's memories,
+and pending work lives in foam's issues. `foam prime` prints both at
+session start. Design, plans and decisions go to foam, never to this file.
+
+## rules
+
+**Wayland only.** una runs on Wayland and nowhere else. It uses Wayland
+directly, with no layer for other platforms. Whether to also assume
+Hyprland is undecided until it has been analysed.
+
+## conventions
+
+**Formatting.** Stock rustfmt, with no configuration. Do not add a
+`rustfmt.toml`.
+
+**Comments.** Follow the `rust-comments` skill, and load it before writing
+or editing a comment. The default is no comment.
+
+**Tests.** Unit tests stay inline in the file they cover. Test names are
+full sentences describing the property, not `test_foo`.
+
+**Releases.** Jack says when a release is, never Claude. Until he does, the
+version in `Cargo.toml` stays where it is. The changelog accumulates
+entries under `## [Unreleased]` with `### Added` / `### Changed` /
+`### Removed` headings and no date. The version heading, the date, the
+`Cargo.toml` bump and the compare link at the foot of the changelog are
+part of the release commit. Release tags are annotated and named
+`v<version>`. Jack publishes.
+
+**Versions.** Under cargo's rule that 0.x's minor is the breaking axis, a
+change that breaks una's public API moves the minor. Anything else moves
+the patch.
+
+## checks
+
+```console
+$ cargo fmt --check
+$ cargo clippy --all-targets --all-features
+$ cargo test --all-features
+```
