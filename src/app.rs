@@ -33,8 +33,11 @@ impl std::error::Error for Error {}
 
 /// An app's one window, and the loop that runs its frames.
 pub struct App {
-    event_loop: EventLoop<'static, Window>,
+    // before event_loop, as fields drop in order and EGL sends requests
+    // on the window's surface as it is torn down, which needs the event
+    // queue the loop owns
     window: Window,
+    event_loop: EventLoop<'static, Window>,
     ping: Ping,
 }
 
@@ -48,8 +51,8 @@ impl App {
             .insert_source(source, |_, _, window: &mut Window| window.request_frame())
             .map_err(|error| Error::Connect(error.error.to_string()))?;
         Ok(App {
-            event_loop,
             window,
+            event_loop,
             ping,
         })
     }

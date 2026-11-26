@@ -14,7 +14,7 @@ pub fn columns(text: &str) -> usize {
     text.chars().map(char_columns).sum()
 }
 
-fn char_columns(character: char) -> usize {
+pub(crate) fn char_columns(character: char) -> usize {
     character.width().unwrap_or(0)
 }
 
@@ -169,6 +169,14 @@ impl Fonts {
             database,
             fallbacks: Vec::new(),
             fallback_for: HashMap::new(),
+        }
+    }
+
+    /// The font `face` is drawn in.
+    pub(crate) fn font(&self, face: Face) -> &Font {
+        match face {
+            Face::Chrome | Face::ChromeBold | Face::Icon => &self.chrome,
+            Face::Menu | Face::MenuBold => &self.menu,
         }
     }
 

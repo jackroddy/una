@@ -33,6 +33,9 @@ const ONE: u32 = 120;
 
 /// The one toplevel window una paints, and the connection it lives on.
 pub(crate) struct Window {
+    // first, as fields drop in order and the EGL surface must go before
+    // the wl_surface under it
+    gl: Gl,
     registry: RegistryState,
     outputs: OutputState,
     queue: QueueHandle<Window>,
@@ -58,7 +61,6 @@ pub(crate) struct Window {
     /// Whether the last frame's callback is still out.
     waiting: bool,
     pub(crate) closed: bool,
-    gl: Gl,
 }
 
 impl Window {
@@ -97,6 +99,7 @@ impl Window {
 
         let gl = Gl::new(&connection)?;
         Ok(Window {
+            gl,
             registry: RegistryState::new(&globals),
             outputs: OutputState::new(&globals, &queue),
             queue,
@@ -111,7 +114,6 @@ impl Window {
             wanted: false,
             waiting: false,
             closed: false,
-            gl,
         })
     }
 
@@ -151,6 +153,23 @@ impl Window {
         self.wanted = false;
         self.waiting = true;
         Ok(buffer)
+    }
+
+    // TODO: una-51b6a4 calls scale and take_gl from the app loop
+    /// The scale in 120ths.
+    #[allow(dead_code)]
+    pub(crate) fn scale(&self) -> u32 {
+        self.scale
+    }
+
+    /// Hands the GL functions to their new owner.
+    ///
+    /// # Panics
+    ///
+    /// Before the first `begin_frame`, or on a second call.
+    #[allow(dead_code)]
+    pub(crate) fn take_gl(&mut self) -> glow::Context {
+        self.gl.glow.take().expect("a frame has begun")
     }
 
     /// The GL functions.

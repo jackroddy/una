@@ -1,5 +1,4 @@
-use crate::grid::{CellRect, Point, Size, scaled};
-use crate::panes::ContentId;
+use crate::grid::{CellRect, Point, Rect, Size, scaled};
 use crate::theme::Rgba;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -16,9 +15,15 @@ pub enum Face {
 
 pub enum Shape {
     Rect {
-        at: Point,
-        size: Size,
+        rect: Rect,
         color: Rgba,
+    },
+    Rounded {
+        rect: Rect,
+        radius: i32,
+        fill: Rgba,
+        border: Rgba,
+        border_width: i32,
     },
     Text {
         at: Point,
@@ -26,21 +31,36 @@ pub enum Shape {
         face: Face,
         color: Rgba,
     },
-    Rounded {
-        at: Point,
-        size: Size,
-        radius: i32,
-        fill: Rgba,
-        border: Rgba,
-        border_width: i32,
+    Image {
+        image: ImageId,
+
+        /// The part of the image drawn, in the image's pixels.
+        source: Rect,
+        rect: Rect,
+        filter: Filter,
     },
 
-    /// Where the program draws the content `id`.
-    Content {
-        id: ContentId,
-        at: Point,
-        size: Size,
+    /// Clears to transparent, so a pane's surface shows through.
+    Hole {
+        rect: Rect,
     },
+
+    /// Limits every shape up to the matching `Unclip` to `rect`.
+    Clip {
+        rect: Rect,
+    },
+    Unclip,
+}
+
+/// An image the painter holds, from `Painter::image`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ImageId(pub(crate) u32);
+
+/// How an image is sampled when it is drawn at a size other than its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Filter {
+    Nearest,
+    Linear,
 }
 
 pub struct Scene {
@@ -74,8 +94,12 @@ impl Scene {
     pub fn rect(&mut self, x: i32, y: i32, width: i32, height: i32, color: Rgba) {
         if width > 0 && height > 0 {
             self.shapes.push(Shape::Rect {
-                at: Point { x, y },
-                size: Size { width, height },
+                rect: Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
                 color,
             });
         }
@@ -91,8 +115,12 @@ impl Scene {
         border: Rgba,
     ) {
         self.shapes.push(Shape::Rounded {
-            at: Point { x, y },
-            size: Size { width, height },
+            rect: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
             radius,
             fill,
             border,
