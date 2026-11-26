@@ -1,5 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use crate::input::{Chord, Modifier};
 
 pub type Rgba = [f32; 4];
 
@@ -142,11 +144,173 @@ impl Theme {
 
 /// The path of the current Omarchy theme's `colors.toml`.
 fn omarchy_colors() -> Option<PathBuf> {
-    let state = match std::env::var_os("XDG_STATE_HOME").map(PathBuf::from) {
-        Some(state) if state.is_absolute() => state,
-        _ => PathBuf::from(std::env::var_os("HOME")?).join(".local/state"),
+    Some(xdg_home("XDG_STATE_HOME", ".local/state")?.join("omarchy/current/theme/colors.toml"))
+}
+
+/// The directory `variable` names, or `fallback` under the home directory
+/// when it is unset or not absolute.
+fn xdg_home(variable: &str, fallback: &str) -> Option<PathBuf> {
+    match std::env::var_os(variable).map(PathBuf::from) {
+        Some(path) if path.is_absolute() => Some(path),
+        _ => Some(PathBuf::from(std::env::var_os("HOME")?).join(fallback)),
+    }
+}
+
+pub(crate) const DEFAULT_FONT: &str = "JetBrainsMono Nerd Font";
+
+/// The font, sizes and keys every una app shares, from `una/una.toml`
+/// in the user's config directory.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Settings {
+    pub font: String,
+
+    /// The main face's size in pixels at a scale of 1.
+    pub size: f32,
+
+    /// The size of the face the large overlays use, in pixels at a scale of 1.
+    pub large_size: f32,
+
+    /// The key held to show a pane's bar and to drag a pane.
+    pub pane_modifier: Modifier,
+
+    /// A command's title and the chord the user gave it.
+    pub keys: Vec<(String, Chord)>,
+    path: Option<PathBuf>,
+
+    /// The file's modification time when it was last read, or `None`
+    /// when there was no file.
+    modified: Option<SystemTime>,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            font: DEFAULT_FONT.to_string(),
+            size: 14.0,
+            large_size: 20.0,
+            pane_modifier: Modifier::Ctrl,
+            keys: Vec::new(),
+            path: None,
+            modified: None,
+        }
+    }
+}
+
+impl Settings {
+    /// Reads the settings file, or uses the defaults when there is none.
+    pub fn load() -> Settings {
+        Settings::from_file(
+            xdg_home("XDG_CONFIG_HOME", ".config").map(|config| config.join("una/una.toml")),
+        )
+    }
+
+    fn from_file(path: Option<PathBuf>) -> Settings {
+        let mut settings = Settings {
+            path,
+            ..Settings::default()
+        };
+        settings.refresh();
+        settings
+    }
+
+    /// Reads the file again if it changed. Returns true when a setting changed.
+    pub fn refresh(&mut self) -> bool {
+        let Some(path) = self.path.clone() else {
+            return false;
+        };
+        let modified = std::fs::metadata(&path)
+            .and_then(|file| file.modified())
+            .ok();
+        if modified == self.modified {
+            return false;
+        }
+        self.modified = modified;
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut settings = match Settings::parse(&text, &path) {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("una: {}: {error}", path.display());
+                return false;
+            }
+        };
+        settings.path = self.path.clone();
+        settings.modified = self.modified;
+        let changed = settings != *self;
+        *self = settings;
+        changed
+    }
+
+    /// The settings `text` gives, with the default for each key it lacks.
+    /// A key with a value of the wrong kind is reported on standard error
+    /// and keeps its default.
+    fn parse(text: &str, path: &Path) -> Result<Settings, toml::de::Error> {
+        let table: toml::Table = text.parse()?;
+        let mut settings = Settings::default();
+        let wrong =
+            |key: &str| eprintln!("una: {}: {key} has a value una cannot use", path.display());
+        for (key, value) in &table {
+            match key.as_str() {
+                "font" => match value.as_str() {
+                    Some(font) => settings.font = font.to_string(),
+                    None => wrong(key),
+                },
+                "size" => match number(value) {
+                    Some(size) => settings.size = size,
+                    None => wrong(key),
+                },
+                "large_size" => match number(value) {
+                    Some(size) => settings.large_size = size,
+                    None => wrong(key),
+                },
+                "pane_modifier" => match value.as_str().and_then(parse_modifier) {
+                    Some(modifier) => settings.pane_modifier = modifier,
+                    None => wrong(key),
+                },
+                "keys" => match value.as_table() {
+                    Some(keys) => settings.keys = parse_keys(keys, path),
+                    None => wrong(key),
+                },
+                _ => eprintln!("una: {}: {key} is not a setting", path.display()),
+            }
+        }
+        Ok(settings)
+    }
+}
+
+/// A positive number, written with or without a fraction.
+fn number(value: &toml::Value) -> Option<f32> {
+    let number = match value {
+        toml::Value::Integer(number) => *number as f32,
+        toml::Value::Float(number) => *number as f32,
+        _ => return None,
     };
-    Some(state.join("omarchy/current/theme/colors.toml"))
+    (number > 0.0).then_some(number)
+}
+
+fn parse_modifier(name: &str) -> Option<Modifier> {
+    match name.to_lowercase().as_str() {
+        "ctrl" => Some(Modifier::Ctrl),
+        "alt" => Some(Modifier::Alt),
+        "super" => Some(Modifier::Logo),
+        "shift" => Some(Modifier::Shift),
+        _ => None,
+    }
+}
+
+/// Each command title in `keys` with its chord, leaving out and reporting
+/// those that do not parse.
+fn parse_keys(keys: &toml::Table, path: &Path) -> Vec<(String, Chord)> {
+    let mut parsed = Vec::new();
+    for (title, chord) in keys {
+        match chord.as_str().and_then(Chord::parse) {
+            Some(chord) => parsed.push((title.clone(), chord)),
+            None => eprintln!(
+                "una: {}: the chord for {title:?} is not a chord",
+                path.display()
+            ),
+        }
+    }
+    parsed
 }
 
 /// The colour `t` of the way from `from` to `to`, for `t` from 0 to 1.
@@ -243,5 +407,58 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(theme.refresh());
         assert_eq!(theme.palette, Palette::default());
+    }
+
+    fn parsed(text: &str) -> Settings {
+        Settings::parse(text, Path::new("una.toml")).unwrap()
+    }
+
+    #[test]
+    fn settings_with_no_file_are_the_defaults() {
+        let settings = Settings::from_file(Some(scratch_file("no-settings.toml")));
+        assert_eq!(settings.font, "JetBrainsMono Nerd Font");
+        assert_eq!((settings.size, settings.large_size), (14.0, 20.0));
+        assert_eq!(settings.pane_modifier, Modifier::Ctrl);
+        assert!(settings.keys.is_empty());
+        assert_eq!(parsed(""), Settings::default());
+    }
+
+    #[test]
+    fn each_setting_is_read_from_its_key() {
+        let settings = parsed(
+            "font = \"Iosevka\"\nsize = 13.5\nlarge_size = 18\npane_modifier = \"Super\"\n\n[keys]\n\"Command palette\" = \"ctrl+shift+p\"\n",
+        );
+        assert_eq!(settings.font, "Iosevka");
+        assert_eq!((settings.size, settings.large_size), (13.5, 18.0));
+        assert_eq!(settings.pane_modifier, Modifier::Logo);
+        let palette = Chord::parse("ctrl+shift+p").unwrap();
+        assert_eq!(settings.keys, [("Command palette".to_string(), palette)]);
+    }
+
+    #[test]
+    fn a_value_una_cannot_use_keeps_its_default_and_a_bad_chord_is_left_out() {
+        let settings = parsed(
+            "size = \"big\"\nlarge_size = -3\npane_modifier = \"hyper\"\n\n[keys]\nGood = \"alt+g\"\nBad = \"ctrl+nope\"\n",
+        );
+        assert_eq!((settings.size, settings.large_size), (14.0, 20.0));
+        assert_eq!(settings.pane_modifier, Modifier::Ctrl);
+        assert_eq!(settings.keys.len(), 1);
+        assert_eq!(settings.keys[0].0, "Good");
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_leaves_the_last_good_settings_in_place() {
+        let path = scratch_file("settings.toml");
+        write(&path, "size = 16\n", 1_000);
+        let mut settings = Settings::from_file(Some(path.clone()));
+        assert_eq!(settings.size, 16.0);
+        write(&path, "size = \n", 2_000);
+        assert!(!settings.refresh());
+        assert_eq!(settings.size, 16.0);
+        write(&path, "size = 18\n", 3_000);
+        assert!(settings.refresh());
+        assert_eq!(settings.size, 18.0);
+        write(&path, "size = 18\n# touched\n", 4_000);
+        assert!(!settings.refresh());
     }
 }

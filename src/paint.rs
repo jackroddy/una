@@ -776,7 +776,7 @@ mod tests {
 
     #[test]
     fn a_rect_is_two_triangles_over_its_pixels_in_its_colour_premultiplied() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0);
         let shapes = vec![Shape::Rect {
             rect: rect(10, 20, 30, 40),
             color: [1.0, 0.5, 0.0, 0.5],
@@ -807,7 +807,7 @@ mod tests {
 
     #[test]
     fn a_rounded_rect_keeps_its_border_and_its_radius_is_at_most_half_its_shorter_side() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0);
         let shapes = vec![Shape::Rounded {
             rect: rect(0, 0, 40, 10),
             radius: 12,
@@ -824,7 +824,7 @@ mod tests {
 
     #[test]
     fn shapes_drawn_with_the_same_state_share_one_draw() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0);
         let red = [1.0, 0.0, 0.0, 1.0];
         let shapes = vec![
             Shape::Rect {
@@ -852,7 +852,7 @@ mod tests {
 
     #[test]
     fn a_hole_writes_transparent_with_blending_off() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0);
         let (batch, _) = batch(
             vec![Shape::Hole {
                 rect: rect(5, 5, 10, 10),
@@ -865,7 +865,7 @@ mod tests {
 
     #[test]
     fn an_image_is_drawn_from_its_source_texels_with_its_own_texture_and_filter() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0);
         let shapes = vec![Shape::Image {
             image: ImageId(3),
             source: rect(1, 2, 8, 4),
@@ -881,7 +881,7 @@ mod tests {
 
     #[test]
     fn text_places_each_glyph_on_its_cell_and_a_wide_character_takes_two() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0);
         let cell = fonts.chrome.cell_width as i32;
         let shapes = vec![Shape::Text {
             at: Point { x: 50, y: 60 },
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn a_glyph_used_twice_is_placed_in_the_atlas_once() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0);
         let text = |text: &str| Shape::Text {
             at: Point { x: 0, y: 0 },
             text: text.to_string(),
@@ -924,7 +924,7 @@ mod tests {
 
     #[test]
     fn nested_clips_intersect_and_an_unclip_restores_the_outer_clip() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0);
         let dot = |x| Shape::Rect {
             rect: rect(x, 0, 1, 1),
             color: [1.0; 4],
@@ -960,7 +960,7 @@ mod tests {
 
     #[test]
     fn a_clip_is_kept_inside_the_window() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0);
         let shapes = vec![
             Shape::Clip {
                 rect: rect(-10, 250, 100, 100),
@@ -1029,7 +1029,10 @@ mod tests {
             let scale = window.scale();
             if fonts.as_ref().is_none_or(|(at, _)| *at != scale) {
                 let px = |size: f32| size * scale as f32 / 120.0;
-                fonts = Some((scale, Fonts::load(px(14.0), px(18.0))));
+                fonts = Some((
+                    scale,
+                    Fonts::load(crate::theme::DEFAULT_FONT, px(14.0), px(18.0)),
+                ));
                 painter.reset_glyphs();
             }
             let fonts = &mut fonts.as_mut().unwrap().1;

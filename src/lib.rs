@@ -21,7 +21,7 @@ pub use paint::Painter;
 pub use panes::{Axis, Boundary, ContentId, Direction, Drop, Node, Pane, PaneTree, Side, Tab};
 pub use scene::{Face, Filter, ImageId, Scene, Shape};
 pub use text::{Font, Fonts, Glyph, columns, fit, tail};
-pub use theme::{Palette, Rgba, SHADOW, Theme, mix};
+pub use theme::{Palette, Rgba, SHADOW, Settings, Theme, mix};
 pub use ui::{
     Align, Flow, FrameInput, Id, Layer, Length, Look, Metrics, Requests, RowsSignal, Signal, Spec,
     Ui,

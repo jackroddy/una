@@ -17,6 +17,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Painter`, which draws a `Scene` with OpenGL ES 3, keeping glyphs in an atlas and drawing them unscaled on whole pixels.
 - The grid types `CellRect`, `Rect`, `Point` and `Size`.
 - `Fonts`, which loads a monospace font and rasterizes one glyph at a time as a coverage mask. A character the font lacks is drawn from another installed font.
+- `Settings`, the font, sizes, pane modifier and key chords every una app shares, read from `una/una.toml` in the user's config directory and read again when the file changes. `Fonts::load` takes the font family.
 - `columns`, the number of cells a string takes, with wide characters taking two.
 - `Palette`, the colours of an Omarchy theme, and `Theme`, which reads the current Omarchy theme and reads it again when the file changes.
 - `Ui`, the tree of boxes an app rebuilds every frame. `leaf` and `group` add a box from a `Spec` and return its `Signal`.

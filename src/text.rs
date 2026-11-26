@@ -7,8 +7,6 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::scene::Face;
 
-const FONT_FAMILY: &str = "JetBrainsMono Nerd Font";
-
 /// How many cells `text` takes.
 pub fn columns(text: &str) -> usize {
     text.chars().map(char_columns).sum()
@@ -81,10 +79,10 @@ pub struct Font {
 }
 
 impl Font {
-    pub fn load(px: f32) -> Font {
+    pub fn load(family: &str, px: f32) -> Font {
         let mut database = fontdb::Database::new();
         database.load_system_fonts();
-        let [regular, bold] = font_files(&database);
+        let [regular, bold] = font_files(&database, family);
         Font::new(regular, bold, px)
     }
 
@@ -111,10 +109,10 @@ impl Font {
 
 /// The bytes of the font files holding the regular and bold faces, and
 /// the index of each face in its file.
-fn font_files(db: &fontdb::Database) -> [(Rc<[u8]>, usize); 2] {
+fn font_files(db: &fontdb::Database, family: &str) -> [(Rc<[u8]>, usize); 2] {
     [fontdb::Weight::NORMAL, fontdb::Weight::BOLD].map(|weight| {
         let query = fontdb::Query {
-            families: &[fontdb::Family::Name(FONT_FAMILY), fontdb::Family::Monospace],
+            families: &[fontdb::Family::Name(family), fontdb::Family::Monospace],
             weight,
             ..Default::default()
         };
@@ -122,7 +120,7 @@ fn font_files(db: &fontdb::Database) -> [(Rc<[u8]>, usize); 2] {
         let face = db.face(id).unwrap();
         let data = match &face.source {
             fontdb::Source::File(path) => std::fs::read(path).unwrap(),
-            _ => panic!("font {} is not a file on disk", FONT_FAMILY),
+            _ => panic!("font {family} is not a file on disk"),
         };
         (data.into(), face.index as usize)
     })
@@ -157,10 +155,12 @@ pub struct Glyph {
 }
 
 impl Fonts {
-    pub fn load(chrome_px: f32, menu_px: f32) -> Fonts {
+    /// `family` at `chrome_px` and `menu_px` pixels, or the first monospace
+    /// font installed when `family` is not.
+    pub fn load(family: &str, chrome_px: f32, menu_px: f32) -> Fonts {
         let mut database = fontdb::Database::new();
         database.load_system_fonts();
-        let [regular, bold] = font_files(&database);
+        let [regular, bold] = font_files(&database, family);
         let font = |px: f32| Font::new(regular.clone(), bold.clone(), px);
         Fonts {
             chrome: font(chrome_px),
@@ -319,6 +319,7 @@ fn icon(context: &mut ScaleContext, font_ref: FontRef, id: GlyphId, font: &Font)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::DEFAULT_FONT;
 
     #[test]
     fn long_names_are_cut_with_an_ellipsis() {
@@ -349,7 +350,7 @@ mod tests {
 
     #[test]
     fn a_main_font_glyph_lies_inside_its_cell_give_or_take_a_pixel() {
-        let mut fonts = Fonts::load(14.0, 20.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 20.0);
         for face in [Face::Chrome, Face::ChromeBold, Face::Menu] {
             let font = if face == Face::Menu {
                 &fonts.menu
@@ -376,7 +377,7 @@ mod tests {
 
     #[test]
     fn a_character_the_main_font_lacks_comes_from_another_font_and_fits_its_cells() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0);
         assert_eq!(fonts.chrome.regular.as_ref().charmap().map('日'), 0);
         let glyph = fonts.glyph(Face::Chrome, '日').unwrap();
         assert!(glyph.coverage.iter().any(|&value| value > 0));
@@ -389,7 +390,7 @@ mod tests {
 
     #[test]
     fn a_character_no_font_draws_is_the_main_fonts_missing_glyph_box() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0);
         let glyph = fonts.glyph(Face::Chrome, '\u{10fffd}').unwrap();
         assert!(glyph.coverage.iter().any(|&value| value > 0));
         assert_eq!(fonts.fallback_for.get(&'\u{10fffd}'), Some(&None));
@@ -397,7 +398,7 @@ mod tests {
 
     #[test]
     fn a_space_has_no_ink() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0);
         let ink = fonts
             .glyph(Face::Chrome, ' ')
             .map_or(0, |glyph| glyph.coverage.len());
@@ -406,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_bold_glyph_has_more_ink_than_a_regular_one() {
-        let mut fonts = Fonts::load(14.0, 14.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0);
         let ink = |glyph: Glyph| {
             glyph
                 .coverage
@@ -421,7 +422,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_drawn_no_taller_than_the_shared_icon_height_and_inside_its_cell() {
-        let mut fonts = Fonts::load(28.0, 28.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 28.0, 28.0);
         let most = (28.0 * ICON_HEIGHT).round() as u32 + 1;
         for icon in [
             '\u{f0403}',
