@@ -1,4 +1,4 @@
-use calloop::EventLoop;
+use calloop::{EventLoop, LoopHandle};
 use khronos_egl as egl;
 use smithay_client_toolkit::compositor::{
     CompositorHandler, CompositorState, FrameCallbackData, Region,
@@ -7,14 +7,26 @@ use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::seat::keyboard::{
+    self, KeyboardHandler, Keysym, Modifiers, RawModifiers,
+};
+use smithay_client_toolkit::seat::pointer::{
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon, PointerEvent, PointerEventKind, PointerHandler,
+    ThemeSpec, ThemedPointer,
+};
+use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::window::{
     Window as XdgWindow, WindowConfigure, WindowDecorations, WindowHandler,
 };
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use wayland_client::globals::registry_queue_init;
+use wayland_client::protocol::wl_keyboard::WlKeyboard;
 use wayland_client::protocol::wl_output::{Transform, WlOutput};
+use wayland_client::protocol::wl_pointer::WlPointer;
+use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Proxy, QueueHandle};
 use wayland_egl::WlEglSurface;
@@ -24,10 +36,11 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1:
 };
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use xkbcommon::xkb;
 
 use crate::app::Error;
 use crate::grid::Rect;
-use crate::input::Event;
+use crate::input::{Button, Cursor, Event, Key, KeyEvent, Mods};
 
 /// The logical size a window has until the compositor gives it one.
 const FIRST_SIZE: (u32, u32) = (800, 500);
@@ -35,14 +48,24 @@ const FIRST_SIZE: (u32, u32) = (800, 500);
 /// A scale of 1, in the 120ths `wp_fractional_scale_v1` sends.
 const ONE: u32 = 120;
 
+/// The logical distance of wheel travel that counts as one notch.
+const NOTCH_DISTANCE: f64 = 15.0;
+
+/// What an xkb key code adds to the evdev code `wl_keyboard` sends.
+const XKB_OFFSET: u32 = 8;
+
 /// The one toplevel window una paints, and the connection it lives on.
 pub(crate) struct Window {
     // first, as fields drop in order and the EGL surface must go before
     // the wl_surface under it
     gl: Gl,
+    connection: Connection,
     registry: RegistryState,
     outputs: OutputState,
+    seats: SeatState,
+    shm: Shm,
     queue: QueueHandle<Window>,
+    loop_handle: LoopHandle<'static, Window>,
     compositor: CompositorState,
     _shell: XdgShell,
     window: XdgWindow,
@@ -67,6 +90,20 @@ pub(crate) struct Window {
 
     /// The events not yet taken by a frame.
     events: Vec<Event>,
+    keyboard: Option<WlKeyboard>,
+
+    /// The compositor's keymap, read again to find a key's unmodified
+    /// symbol.
+    keymap: Option<xkb::Keymap>,
+
+    /// The keymap's active layout.
+    layout: u32,
+    mods: Mods,
+    pointer: Option<ThemedPointer>,
+    held: Held,
+
+    /// The pointer's shape, set again each time the pointer enters.
+    cursor: Cursor,
 }
 
 impl Window {
@@ -86,6 +123,7 @@ impl Window {
         let compositor =
             CompositorState::bind(&globals, &queue).map_err(|_| Error::Missing("wl_compositor"))?;
         let shell = XdgShell::bind(&globals, &queue).map_err(|_| Error::Missing("xdg_wm_base"))?;
+        let shm = Shm::bind(&globals, &queue).map_err(|_| Error::Missing("wl_shm"))?;
         let viewporter: Option<WpViewporter> = globals.bind(&queue, 1..=1, Silent).ok();
 
         // a fractional scale needs a viewport to draw at, so without
@@ -106,9 +144,13 @@ impl Window {
         let gl = Gl::new(&connection)?;
         Ok(Window {
             gl,
+            connection,
             registry: RegistryState::new(&globals),
             outputs: OutputState::new(&globals, &queue),
+            seats: SeatState::new(&globals, &queue),
+            shm,
             queue,
+            loop_handle: event_loop.handle(),
             compositor,
             _shell: shell,
             window,
@@ -120,6 +162,13 @@ impl Window {
             wanted: false,
             waiting: false,
             events: Vec::new(),
+            keyboard: None,
+            keymap: None,
+            layout: 0,
+            mods: Mods::default(),
+            pointer: None,
+            held: Held::default(),
+            cursor: Cursor::Default,
         })
     }
 
@@ -180,6 +229,42 @@ impl Window {
         std::mem::take(&mut self.events)
     }
 
+    pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            self.show_cursor();
+        }
+    }
+
+    fn show_cursor(&self) {
+        if let Some(pointer) = &self.pointer {
+            // a theme that lacks the shape leaves the last one showing
+            let _ = pointer.set_cursor(&self.connection, cursor_icon(self.cursor));
+        }
+    }
+
+    fn push(&mut self, event: Event) {
+        self.events.push(event);
+        self.wanted = true;
+    }
+
+    fn push_key(&mut self, event: keyboard::KeyEvent, pressed: bool, repeat: bool) {
+        let unmodified = (self.keymap.as_ref())
+            .and_then(|keymap| {
+                let code = keyboard::KeyCode::new(event.raw_code + XKB_OFFSET);
+                (keymap.key_get_syms_by_level(code, self.layout, 0).first()).copied()
+            })
+            .unwrap_or(event.keysym);
+        self.push(Event::Key(KeyEvent {
+            key: key(unmodified),
+            code: event.raw_code,
+            text: typed(event.utf8),
+            mods: self.mods,
+            pressed,
+            repeat,
+        }));
+    }
+
     /// Marks the window opaque except over `holes`, which are in pixels.
     pub(crate) fn set_opaque_region(&self, holes: impl Iterator<Item = Rect>) {
         let Ok(region) = Region::new(&self.compositor) else {
@@ -225,6 +310,120 @@ impl Window {
 /// `wp_fractional_scale_v1` asks.
 fn physical(logical: u32, scale: u32) -> u32 {
     (logical * scale + ONE / 2) / ONE
+}
+
+/// A position in logical units at `scale` 120ths, in pixels.
+fn physical_at((x, y): (f64, f64), scale: u32) -> (f64, f64) {
+    let factor = scale as f64 / ONE as f64;
+    (x * factor, y * factor)
+}
+
+/// The `Key` for a key symbol taken with no modifier applied.
+fn key(symbol: Keysym) -> Key {
+    let f1 = Keysym::F1.raw();
+    if (f1..f1 + 12).contains(&symbol.raw()) {
+        return Key::Function((symbol.raw() - f1 + 1) as u8);
+    }
+    match symbol {
+        Keysym::Return | Keysym::KP_Enter => Key::Enter,
+        Keysym::Escape => Key::Escape,
+        Keysym::Tab => Key::Tab,
+        Keysym::space => Key::Space,
+        Keysym::BackSpace => Key::Backspace,
+        Keysym::Delete | Keysym::KP_Delete => Key::Delete,
+        Keysym::Left | Keysym::KP_Left => Key::Left,
+        Keysym::Right | Keysym::KP_Right => Key::Right,
+        Keysym::Up | Keysym::KP_Up => Key::Up,
+        Keysym::Down | Keysym::KP_Down => Key::Down,
+        Keysym::Home | Keysym::KP_Home => Key::Home,
+        Keysym::End | Keysym::KP_End => Key::End,
+        Keysym::Page_Up | Keysym::KP_Page_Up => Key::PageUp,
+        Keysym::Page_Down | Keysym::KP_Page_Down => Key::PageDown,
+        _ => match symbol.key_char() {
+            Some(character) if !character.is_control() => Key::Char(character),
+            _ => Key::Other,
+        },
+    }
+}
+
+/// The text a key typed, or `None` for a key that types no printable
+/// text, as Escape or Ctrl+A.
+fn typed(utf8: Option<String>) -> Option<String> {
+    utf8.filter(|text| !text.is_empty() && !text.chars().all(char::is_control))
+}
+
+/// Wheel travel on one axis in notches, from the notches a wheel sends
+/// in 120ths, in whole notches, or as a distance in logical units.
+fn notches(distance: f64, discrete: i32, value120: i32) -> f64 {
+    if value120 != 0 {
+        value120 as f64 / 120.0
+    } else if discrete != 0 {
+        discrete as f64
+    } else {
+        distance / NOTCH_DISTANCE
+    }
+}
+
+fn button(code: u32) -> Button {
+    match code {
+        BTN_LEFT => Button::Left,
+        BTN_RIGHT => Button::Right,
+        BTN_MIDDLE => Button::Middle,
+        _ => Button::Other(code),
+    }
+}
+
+fn cursor_icon(cursor: Cursor) -> CursorIcon {
+    match cursor {
+        Cursor::Default => CursorIcon::Default,
+        Cursor::Pointer => CursorIcon::Pointer,
+        Cursor::Text => CursorIcon::Text,
+        Cursor::Grab => CursorIcon::Grab,
+        Cursor::Grabbing => CursorIcon::Grabbing,
+        Cursor::ColumnResize => CursorIcon::ColResize,
+        Cursor::RowResize => CursorIcon::RowResize,
+        Cursor::Move => CursorIcon::Move,
+        Cursor::NotAllowed => CursorIcon::NotAllowed,
+    }
+}
+
+/// The pointer buttons held, and where and when the pointer last moved.
+#[derive(Default)]
+struct Held {
+    buttons: Vec<Button>,
+    at: (f64, f64),
+    time_ms: u32,
+}
+
+impl Held {
+    fn button(&mut self, button: Button, pressed: bool, time_ms: u32) -> Event {
+        self.time_ms = time_ms;
+        self.buttons.retain(|&held| held != button);
+        if pressed {
+            self.buttons.push(button);
+        }
+        Event::PointerButton {
+            button,
+            pressed,
+            at: self.at,
+            time_ms,
+        }
+    }
+
+    /// The events of the pointer leaving: a release of each button still
+    /// held, then `PointerLeft`.
+    fn leave(&mut self) -> Vec<Event> {
+        let mut events: Vec<Event> = (self.buttons.drain(..))
+            .map(|button| Event::PointerButton {
+                button,
+                pressed: false,
+                at: self.at,
+                time_ms: self.time_ms,
+            })
+            .collect();
+        events.push(Event::PointerLeft);
+        events
+    }
 }
 
 /// An OpenGL ES 3 context, and the EGL surface it draws to once the
@@ -369,9 +568,13 @@ impl CompositorHandler for Window {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
+        surface: &WlSurface,
         factor: i32,
     ) {
+        // the cursor's surface reports its own scale here too
+        if surface != self.window.wl_surface() {
+            return;
+        }
         if self.fractional_scale.is_none() {
             self.set_scale(factor.max(1) as u32 * ONE);
         }
@@ -411,8 +614,7 @@ impl CompositorHandler for Window {
 
 impl WindowHandler for Window {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &XdgWindow) {
-        self.events.push(Event::CloseRequested);
-        self.wanted = true;
+        self.push(Event::CloseRequested);
     }
 
     fn configure(
@@ -448,7 +650,231 @@ impl ProvidesRegistryState for Window {
         &mut self.registry
     }
 
-    registry_handlers![OutputState];
+    registry_handlers![OutputState, SeatState];
+}
+
+impl ShmHandler for Window {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl SeatHandler for Window {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = (self.seats)
+                .get_keyboard_with_repeat(
+                    queue,
+                    &seat,
+                    None,
+                    self.loop_handle.clone(),
+                    Box::new(|window: &mut Window, _, event| window.push_key(event, true, true)),
+                )
+                .ok();
+        }
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            let surface = self.compositor.create_surface(queue);
+            self.pointer = (self.seats)
+                .get_pointer_with_theme::<Window, ()>(
+                    queue,
+                    &seat,
+                    self.shm.wl_shm(),
+                    surface,
+                    ThemeSpec::System,
+                )
+                .ok();
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
+        }
+        if capability == Capability::Pointer {
+            self.pointer = None;
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+}
+
+impl KeyboardHandler for Window {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: &WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+        self.push(Event::Focus(true));
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: &WlSurface,
+        _: u32,
+    ) {
+        self.mods = Mods::default();
+        self.push(Event::Focus(false));
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        event: keyboard::KeyEvent,
+    ) {
+        self.push_key(event, true, false);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        event: keyboard::KeyEvent,
+    ) {
+        self.push_key(event, true, true);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        event: keyboard::KeyEvent,
+    ) {
+        self.push_key(event, false, false);
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        layout: u32,
+    ) {
+        self.layout = layout;
+        let mods = Mods {
+            ctrl: modifiers.ctrl,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+            logo: modifiers.logo,
+        };
+        if mods != self.mods {
+            self.mods = mods;
+            self.push(Event::Mods(mods));
+        }
+    }
+
+    fn update_keymap(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        keymap: keyboard::Keymap<'_>,
+    ) {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        self.keymap = xkb::Keymap::new_from_string(
+            &context,
+            keymap.as_string(),
+            xkb::KEYMAP_FORMAT_TEXT_V1,
+            xkb::COMPILE_NO_FLAGS,
+        );
+    }
+}
+
+impl PointerHandler for Window {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            if &event.surface != self.window.wl_surface() {
+                continue;
+            }
+            self.held.at = physical_at(event.position, self.scale);
+            let at = self.held.at;
+            match event.kind {
+                PointerEventKind::Enter { .. } => {
+                    self.show_cursor();
+                    self.push(Event::PointerMoved { at });
+                }
+                PointerEventKind::Leave { .. } => {
+                    for event in self.held.leave() {
+                        self.push(event);
+                    }
+                }
+                PointerEventKind::Motion { time } => {
+                    self.held.time_ms = time;
+                    self.push(Event::PointerMoved { at });
+                }
+                PointerEventKind::Press {
+                    time, button: code, ..
+                } => {
+                    let event = self.held.button(button(code), true, time);
+                    self.push(event);
+                }
+                PointerEventKind::Release {
+                    time, button: code, ..
+                } => {
+                    let event = self.held.button(button(code), false, time);
+                    self.push(event);
+                }
+                PointerEventKind::Axis {
+                    horizontal,
+                    vertical,
+                    ..
+                } => {
+                    let rows = notches(vertical.absolute, vertical.discrete, vertical.value120);
+                    let columns = notches(
+                        horizontal.absolute,
+                        horizontal.discrete,
+                        horizontal.value120,
+                    );
+                    if rows != 0.0 || columns != 0.0 {
+                        self.push(Event::Scroll { at, rows, columns });
+                    }
+                }
+            }
+        }
+    }
 }
 
 delegate_registry!(Window);
@@ -489,5 +915,118 @@ mod tests {
         assert_eq!(physical(33, 150), 41);
         assert_eq!(physical(1, 180), 2);
         assert_eq!(physical(640, ONE), 640);
+    }
+
+    #[test]
+    fn a_pointer_position_is_the_logical_position_times_the_scale() {
+        assert_eq!(physical_at((10.0, 20.5), ONE), (10.0, 20.5));
+        assert_eq!(physical_at((10.0, 20.0), 180), (15.0, 30.0));
+        assert_eq!(physical_at((3.0, 0.5), 240), (6.0, 1.0));
+    }
+
+    #[test]
+    fn a_letter_key_is_its_unmodified_character() {
+        assert_eq!(key(Keysym::p), Key::Char('p'));
+        assert_eq!(key(Keysym::_1), Key::Char('1'));
+        assert_eq!(key(Keysym::minus), Key::Char('-'));
+        assert_eq!(key(Keysym::eacute), Key::Char('é'));
+    }
+
+    #[test]
+    fn named_keys_and_their_keypad_twins_map_to_the_same_key() {
+        let named = [
+            (Keysym::Return, Key::Enter),
+            (Keysym::KP_Enter, Key::Enter),
+            (Keysym::Escape, Key::Escape),
+            (Keysym::Tab, Key::Tab),
+            (Keysym::space, Key::Space),
+            (Keysym::BackSpace, Key::Backspace),
+            (Keysym::Delete, Key::Delete),
+            (Keysym::KP_Delete, Key::Delete),
+            (Keysym::Left, Key::Left),
+            (Keysym::KP_Up, Key::Up),
+            (Keysym::Home, Key::Home),
+            (Keysym::End, Key::End),
+            (Keysym::Page_Up, Key::PageUp),
+            (Keysym::KP_Page_Down, Key::PageDown),
+        ];
+        for (symbol, expected) in named {
+            assert_eq!(key(symbol), expected, "{symbol:?}");
+        }
+    }
+
+    #[test]
+    fn f1_to_f12_are_function_keys_and_f13_is_not() {
+        assert_eq!(key(Keysym::F1), Key::Function(1));
+        assert_eq!(key(Keysym::F12), Key::Function(12));
+        assert_eq!(key(Keysym::F13), Key::Other);
+    }
+
+    #[test]
+    fn a_symbol_una_has_no_name_for_is_other() {
+        assert_eq!(key(Keysym::Control_L), Key::Other);
+        assert_eq!(key(Keysym::dead_acute), Key::Other);
+        assert_eq!(key(Keysym::Print), Key::Other);
+    }
+
+    #[test]
+    fn text_with_only_control_characters_is_none() {
+        assert_eq!(typed(Some("P".into())), Some("P".into()));
+        assert_eq!(typed(Some("é".into())), Some("é".into()));
+        assert_eq!(typed(Some("\r".into())), None);
+        assert_eq!(typed(Some("\u{1b}".into())), None);
+        assert_eq!(typed(Some(String::new())), None);
+        assert_eq!(typed(None), None);
+    }
+
+    #[test]
+    fn one_wheel_notch_is_one_and_fifteen_logical_units_are_one() {
+        assert_eq!(notches(10.0, 0, 120), 1.0);
+        assert_eq!(notches(10.0, 0, -60), -0.5);
+        assert_eq!(notches(10.0, 2, 0), 2.0);
+        assert_eq!(notches(30.0, 0, 0), 2.0);
+        assert_eq!(notches(-7.5, 0, 0), -0.5);
+        assert_eq!(notches(0.0, 0, 0), 0.0);
+    }
+
+    #[test]
+    fn evdev_button_codes_map_to_buttons() {
+        assert_eq!(button(BTN_LEFT), Button::Left);
+        assert_eq!(button(BTN_RIGHT), Button::Right);
+        assert_eq!(button(BTN_MIDDLE), Button::Middle);
+        assert_eq!(button(0x113), Button::Other(0x113));
+    }
+
+    #[test]
+    fn a_leave_during_a_press_releases_each_held_button_before_pointer_left() {
+        let mut held = Held {
+            at: (5.0, 6.0),
+            ..Held::default()
+        };
+        held.button(Button::Left, true, 100);
+        held.button(Button::Middle, true, 110);
+        let release = |button| Event::PointerButton {
+            button,
+            pressed: false,
+            at: (5.0, 6.0),
+            time_ms: 110,
+        };
+        assert_eq!(
+            held.leave(),
+            [
+                release(Button::Left),
+                release(Button::Middle),
+                Event::PointerLeft
+            ]
+        );
+        assert_eq!(held.leave(), [Event::PointerLeft]);
+    }
+
+    #[test]
+    fn a_released_button_is_not_released_again_on_leave() {
+        let mut held = Held::default();
+        held.button(Button::Left, true, 100);
+        held.button(Button::Left, false, 200);
+        assert_eq!(held.leave(), [Event::PointerLeft]);
     }
 }

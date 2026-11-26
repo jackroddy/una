@@ -150,6 +150,9 @@ impl App {
             if let Some(title) = &requests.title {
                 self.window.set_title(title);
             }
+            if let Some(cursor) = requests.cursor {
+                self.window.set_cursor(cursor);
+            }
             if requests.again {
                 self.window.request_frame();
             }

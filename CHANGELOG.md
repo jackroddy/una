@@ -32,6 +32,9 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Layer`, for boxes drawn above the window's. A box on `Layer::Popup` or higher keeps the pointer from the boxes under it. While `Layer::Modal` has boxes, the layers below take no input.
 - `Ui::scroll`, a box whose content scrolls, and `Ui::rows`, which builds only the rows in view.
 - `Ui::frame`, which runs one frame. It builds a frame with events twice, so a click's change shows in the same frame. `Requests` holds what the app wants from the window after a frame, such as a cursor, a title or another frame.
+- Keyboard and pointer input from the Wayland seat. una reads keys with the compositor's keymap and repeats them at its rate and delay. A key's `Key` comes from its symbol with no modifier applied, and its text has dead keys composed. Positions are in physical pixels. One wheel notch, or 15 logical units of touchpad travel, scrolls by 1.0. A change of modifiers is an `Event::Mods`. When the pointer leaves while a button is held, una queues a release of the button before `PointerLeft`. una now needs `wl_shm`.
+- una sets the pointer's shape from the hovered box's `Cursor`, through `wp_cursor_shape` or else from the cursor theme.
+- `examples/events.rs`, which lists the last events the window got. The button in `examples/hello.rs` has a pressed look.
 
 ## [0.1.0] - 2026-11-26
 

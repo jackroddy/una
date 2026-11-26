@@ -4,7 +4,9 @@ fn main() {
     let app = una::App::new("hello").unwrap();
     let mut count = 0;
     app.run(|ui| {
-        let accent = ui.palette().accent;
+        let palette = ui.palette();
+        let (accent, background, foreground) =
+            (palette.accent, palette.background, palette.foreground);
         let label = format!("clicked {count} times");
         let column = Spec {
             pad: [20, 20, 20, 20],
@@ -30,6 +32,11 @@ fn main() {
                 },
                 hovered: Some(Look {
                     fill: Some(accent),
+                    ..Look::default()
+                }),
+                pressed: Some(Look {
+                    fill: Some(una::mix(accent, background, 0.5)),
+                    border: Some(foreground),
                     ..Look::default()
                 }),
                 ..Spec::default()
