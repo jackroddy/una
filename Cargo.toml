@@ -9,3 +9,6 @@ description = "A UI kit for Wayland apps: one window, panes on a monospace grid,
 exclude = ["CLAUDE.md"]
 
 [dependencies]
+fontdb = "0.24.0"
+swash = "0.2.10"
+toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
