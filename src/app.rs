@@ -254,3 +254,9 @@ impl Waker {
         self.0.ping();
     }
 }
+
+/// A waker with no loop behind it, for tests.
+#[cfg(test)]
+pub(crate) fn test_waker() -> Waker {
+    Waker(make_ping().expect("an eventfd").0)
+}

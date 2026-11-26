@@ -149,7 +149,7 @@ fn omarchy_colors() -> Option<PathBuf> {
 
 /// The directory `variable` names, or `fallback` under the home directory
 /// when it is unset or not absolute.
-fn xdg_home(variable: &str, fallback: &str) -> Option<PathBuf> {
+pub(crate) fn xdg_home(variable: &str, fallback: &str) -> Option<PathBuf> {
     match std::env::var_os(variable).map(PathBuf::from) {
         Some(path) if path.is_absolute() => Some(path),
         _ => Some(PathBuf::from(std::env::var_os("HOME")?).join(fallback)),

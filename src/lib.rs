@@ -1,11 +1,17 @@
 //! una, a UI kit for Wayland apps: one window, panes on a monospace grid, and widgets.
 
 mod app;
+// TODO: una-e3fb01's picker box uses these, and makes `Folder` public
+#[allow(dead_code)]
+mod folder;
 mod grid;
 mod image;
 mod input;
 mod paint;
 mod panes;
+// TODO: una-e3fb01's picker box uses these
+#[allow(dead_code, unused_imports)]
+mod picker;
 mod scene;
 mod surface;
 mod text;
