@@ -1,0 +1,140 @@
+use super::{FrameInput, Metrics, Requests, Signal, Ui};
+use crate::grid::{Rect, Size};
+use crate::input::{Button, Event, Key, KeyEvent, Mods};
+use crate::scene::Scene;
+
+pub fn metrics() -> Metrics {
+    Metrics {
+        cell: Size {
+            width: 10,
+            height: 20,
+        },
+        large_cell: Size {
+            width: 12,
+            height: 25,
+        },
+    }
+}
+
+/// One frame's drawing, requests and boxes.
+pub struct Frame {
+    pub scene: Scene,
+    pub requests: Requests,
+
+    /// The shown text and rectangle of each box drawn.
+    boxes: Vec<(String, Rect)>,
+
+    /// The shown text and signal of each box of the build that got the
+    /// frame's events.
+    signals: Vec<(String, Signal)>,
+}
+
+impl Frame {
+    /// The rectangle of the first box whose text is `text`. Panics if none has it.
+    pub fn rect_of(&self, text: &str) -> Rect {
+        (self.boxes.iter())
+            .find(|(shown, _)| shown == text)
+            .unwrap_or_else(|| panic!("no box has the text {text:?}"))
+            .1
+    }
+
+    /// The signal of the first box whose text is `text`, from the build
+    /// that got the frame's events. Panics if none has it.
+    pub fn signal_of(&self, text: &str) -> Signal {
+        (self.signals.iter())
+            .find(|(shown, _)| shown == text)
+            .unwrap_or_else(|| panic!("no box has the text {text:?}"))
+            .1
+    }
+}
+
+/// Builds one frame at time zero, with a cell of 10 by 20 pixels and a large
+/// cell of 12 by 25.
+pub fn frame(window: Size, build: impl FnOnce(&mut Ui)) -> Frame {
+    let mut build = Some(build);
+    let mut frames = frames(window, vec![(0, Vec::new())], |ui| {
+        if let Some(build) = build.take() {
+            build(ui);
+        }
+    });
+    frames.pop().unwrap()
+}
+
+/// Builds a frame for each time and its events, in order, on one `Ui`.
+pub fn frames(
+    window: Size,
+    steps: Vec<(u64, Vec<Event>)>,
+    mut build: impl FnMut(&mut Ui),
+) -> Vec<Frame> {
+    let mut ui = Ui::new();
+    let mut frames = Vec::new();
+    for (now_ms, events) in steps {
+        let input = FrameInput {
+            window,
+            metrics: metrics(),
+            now_ms,
+            events,
+        };
+        let mut signals = None;
+        let scene = ui.frame(input, |ui| {
+            build(ui);
+            if signals.is_none() {
+                let boxes = ui.boxes.iter();
+                signals = Some(
+                    boxes
+                        .map(|node| (node.text.clone(), ui.signal(node.id)))
+                        .collect(),
+                );
+            }
+        });
+        let boxes = (ui.last.boxes.iter())
+            .map(|node| (node.text.clone(), node.rect))
+            .collect();
+        frames.push(Frame {
+            scene,
+            requests: ui.take_requests(),
+            boxes,
+            signals: signals.unwrap(),
+        });
+    }
+    frames
+}
+
+pub fn move_to(at: (f64, f64)) -> Event {
+    Event::PointerMoved { at }
+}
+
+pub fn press(at: (f64, f64), time_ms: u32) -> Event {
+    Event::PointerButton {
+        button: Button::Left,
+        pressed: true,
+        at,
+        time_ms,
+    }
+}
+
+pub fn release(at: (f64, f64), time_ms: u32) -> Event {
+    Event::PointerButton {
+        button: Button::Left,
+        pressed: false,
+        at,
+        time_ms,
+    }
+}
+
+/// A left press and release at `at`.
+pub fn click(at: (f64, f64), time_ms: u32) -> Vec<Event> {
+    vec![press(at, time_ms), release(at, time_ms)]
+}
+
+/// A press of `key` with no modifier and no text.
+pub fn key(key: Key) -> KeyEvent {
+    KeyEvent {
+        key,
+        code: 0,
+        text: None,
+        mods: Mods::default(),
+        pressed: true,
+        repeat: false,
+    }
+}

@@ -1,0 +1,1263 @@
+use std::any::{Any, TypeId};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+
+use crate::grid::{Point, Rect, Size};
+use crate::input::{Cursor, Event, KeyEvent, Mods};
+use crate::scene::{Face, Scene};
+use crate::theme::{Palette, Rgba, mix};
+
+mod draw;
+mod layout;
+mod route;
+mod scroll;
+#[cfg(test)]
+pub(crate) mod test;
+
+use route::Route;
+
+/// The time `animate` takes to cover the range from 0 to 1.
+const ANIMATE_MS: f32 = 100.0;
+
+/// The identity of a box from frame to frame.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct Id(u64);
+
+impl Id {
+    /// A box with this id keeps no state and takes no input. It is the default.
+    pub const NONE: Id = Id(0);
+}
+
+/// How children are placed inside a box.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Flow {
+    /// Left to right.
+    Row,
+
+    /// Top to bottom.
+    #[default]
+    Column,
+}
+
+impl Flow {
+    /// The axis children are placed along: 0 for x, 1 for y.
+    fn axis(self) -> usize {
+        match self {
+            Flow::Row => 0,
+            Flow::Column => 1,
+        }
+    }
+}
+
+/// How long a box is along one axis.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Length {
+    /// A count of cells of the box's face.
+    Cells(u16),
+
+    /// Pixels, already scaled by the caller.
+    Px(i32),
+
+    /// The box's text: its columns wide, or one cell high.
+    Text,
+
+    /// The sum of the children along the box's flow, and the largest across it.
+    #[default]
+    Children,
+
+    /// A share of what the parent has left over, by weight.
+    Fill(u16),
+}
+
+/// Where a box's text sits across its inner width.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+/// The colours of a box in one state.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub struct Look {
+    pub fill: Option<Rgba>,
+    pub border: Option<Rgba>,
+
+    /// The text colour, or the palette's `foreground` when `None`.
+    pub text: Option<Rgba>,
+}
+
+/// What a box is, for one frame.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Spec<'a> {
+    pub id: Id,
+    pub flow: Flow,
+    pub width: Length,
+    pub height: Length,
+
+    /// Left, top, right and bottom padding inside the box, in pixels.
+    pub pad: [i32; 4],
+
+    /// The text shown, up to a `##` mark if it has one.
+    pub text: &'a str,
+
+    /// Where the text sits across the box's inner width.
+    pub align: Align,
+    pub face: Face,
+    pub look: Look,
+
+    /// How the box looks while the pointer is over it.
+    pub hovered: Option<Look>,
+
+    /// How the box looks while it is pressed.
+    pub pressed: Option<Look>,
+
+    /// How the box looks while it has keyboard focus.
+    pub focused: Option<Look>,
+    pub radius: i32,
+    pub clip: bool,
+
+    /// Takes the box out of the flow and puts it at this offset from its parent.
+    pub float: Option<Point>,
+
+    /// The box can be clicked.
+    pub click: bool,
+
+    /// The box can take keyboard focus.
+    pub focus: bool,
+
+    /// The box takes the wheel.
+    pub scroll: bool,
+
+    /// The box takes typed text, as a text field does.
+    pub types: bool,
+
+    /// The pointer's shape while the box is hovered.
+    pub cursor: Option<Cursor>,
+}
+
+/// What happened to a box in this frame.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub struct Signal {
+    pub id: Id,
+
+    /// Where the box was in the last frame.
+    pub rect: Rect,
+    pub hovered: bool,
+
+    /// The left button went down on the box in this frame.
+    pub pressed: bool,
+
+    /// The left button is down and went down on the box.
+    pub held: bool,
+
+    /// The left button went down and came up on the box.
+    pub clicked: bool,
+    pub double_clicked: bool,
+    pub right_clicked: bool,
+    pub middle_clicked: bool,
+
+    /// Pointer travel in pixels in this frame, while held.
+    pub dragged: (f64, f64),
+
+    /// Wheel travel in notches in this frame, across and down.
+    pub scrolled: (f64, f64),
+
+    /// The pointer in pixels inside the box, while hovered or held.
+    pub at: Option<(f64, f64)>,
+    pub focused: bool,
+
+    /// Enter or Space while focused.
+    pub activated: bool,
+}
+
+/// What a `rows` box built.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RowsSignal {
+    pub signal: Signal,
+
+    /// The rows in view.
+    pub visible: Range<usize>,
+}
+
+/// The cell of each font size, in pixels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Metrics {
+    /// The cell of `Face::Chrome`, `Face::ChromeBold` and `Face::Icon`.
+    pub cell: Size,
+
+    /// The cell of `Face::Menu` and `Face::MenuBold`.
+    pub large_cell: Size,
+}
+
+impl Metrics {
+    fn cell(&self, face: Face) -> Size {
+        match face {
+            Face::Chrome | Face::ChromeBold | Face::Icon => self.cell,
+            Face::Menu | Face::MenuBold => self.large_cell,
+        }
+    }
+}
+
+/// Everything a frame is built from.
+#[derive(Clone, Debug)]
+pub struct FrameInput {
+    /// The window's size in pixels.
+    pub window: Size,
+    pub metrics: Metrics,
+
+    /// Milliseconds since the app started.
+    pub now_ms: u64,
+    pub events: Vec<Event>,
+}
+
+/// What the frame wants from the window. The loop reads it after `end`.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Requests {
+    pub cursor: Option<Cursor>,
+    pub title: Option<String>,
+
+    /// Another frame is wanted at once, as while something animates.
+    pub again: bool,
+
+    /// Another frame is wanted at this time.
+    pub wake_at: Option<u64>,
+    pub close: bool,
+}
+
+/// A set of boxes drawn above the ones below it, and hit before them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Layer {
+    Window,
+    Popup,
+    Modal,
+    Tooltip,
+}
+
+/// One box of a built frame.
+struct Node {
+    id: Id,
+    layer: Layer,
+    parent: Option<usize>,
+    first_child: Option<usize>,
+    last_child: Option<usize>,
+    next_sibling: Option<usize>,
+    flow: Flow,
+
+    /// The width, then the height.
+    length: [Length; 2],
+    pad: [i32; 4],
+    text: String,
+    align: Align,
+    face: Face,
+
+    /// The look for this frame, after the fade between states.
+    look: Look,
+    radius: i32,
+    clip: bool,
+    float: Option<Point>,
+    click: bool,
+    focus: bool,
+    scroll: bool,
+    types: bool,
+    cursor: Option<Cursor>,
+    rect: Rect,
+
+    /// The part of `rect` no clipping ancestor cuts off.
+    visible: Rect,
+}
+
+impl Node {
+    fn new(layer: Layer, parent: Option<usize>, spec: &Spec, look: Look) -> Node {
+        Node {
+            id: spec.id,
+            layer,
+            parent,
+            first_child: None,
+            last_child: None,
+            next_sibling: None,
+            flow: spec.flow,
+            length: [spec.width, spec.height],
+            pad: spec.pad,
+            text: shown(spec.text).to_string(),
+            align: spec.align,
+            face: spec.face,
+            look,
+            radius: spec.radius,
+            clip: spec.clip,
+            float: spec.float,
+            click: spec.click,
+            focus: spec.focus,
+            scroll: spec.scroll,
+            types: spec.types,
+            cursor: spec.cursor,
+            rect: Rect::default(),
+            visible: Rect::default(),
+        }
+    }
+}
+
+/// The children of `parent`, in the order they were built.
+fn children(boxes: &[Node], parent: usize) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(boxes[parent].first_child, |&child| {
+        boxes[child].next_sibling
+    })
+}
+
+/// A laid out frame's boxes, kept for hit testing and `rect`.
+#[derive(Default)]
+struct Tree {
+    boxes: Vec<Node>,
+
+    /// The boxes in the order they are drawn: by layer, then as built.
+    order: Vec<usize>,
+    index: HashMap<Id, usize>,
+    roots: [Option<usize>; 4],
+}
+
+impl Tree {
+    fn find(&self, id: Id) -> Option<&Node> {
+        self.index.get(&id).map(|&index| &self.boxes[index])
+    }
+}
+
+/// State kept for one id, with the build that last touched it.
+struct Slot {
+    value: Box<dyn Any>,
+    touched: Cell<u64>,
+}
+
+/// A value stepping toward a target at a steady rate.
+#[derive(Clone, Copy)]
+struct Anim {
+    value: f32,
+    target: f32,
+    ms: u64,
+}
+
+impl Anim {
+    fn toward(&mut self, target: f32, now_ms: u64) {
+        // at rest, the time since the last step passed with
+        // nothing to move, and moving starts now
+        if self.value == self.target {
+            self.ms = now_ms;
+        }
+        self.target = target;
+        let travel = now_ms.saturating_sub(self.ms) as f32 / ANIMATE_MS;
+        self.value = if self.value < target {
+            (self.value + travel).min(target)
+        } else {
+            (self.value - travel).max(target)
+        };
+        self.ms = now_ms;
+    }
+}
+
+/// The fade from one look to the next.
+#[derive(Clone, Copy)]
+struct Fade {
+    from: Look,
+    to: Look,
+    progress: Anim,
+}
+
+impl Fade {
+    fn shown(&self) -> Look {
+        let t = self.progress.value;
+        if t >= 1.0 {
+            return self.to;
+        }
+        Look {
+            fill: mix_some(self.from.fill, self.to.fill, t),
+            border: mix_some(self.from.border, self.to.border, t),
+            text: mix_some(self.from.text, self.to.text, t),
+        }
+    }
+}
+
+/// A colour that is missing at one end fades from or to its own clear.
+fn mix_some(from: Option<Rgba>, to: Option<Rgba>, t: f32) -> Option<Rgba> {
+    let clear = |[red, green, blue, _]: Rgba| [red, green, blue, 0.0];
+    match (from, to) {
+        (None, None) => None,
+        (Some(from), Some(to)) => Some(mix(from, to, t)),
+        (Some(from), None) => Some(mix(from, clear(from), t)),
+        (None, Some(to)) => Some(mix(clear(to), to, t)),
+    }
+}
+
+/// The part of a label that is shown: all of it up to a `##` mark.
+fn shown(label: &str) -> &str {
+    label.find("##").map_or(label, |mark| &label[..mark])
+}
+
+fn hash(seed: u64, value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    seed.hash(&mut hasher);
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The tree of boxes of one window, rebuilt every frame.
+pub struct Ui {
+    palette: Palette,
+    window: Size,
+    metrics: Metrics,
+    now_ms: u64,
+    events: Vec<Event>,
+
+    /// The number of builds begun, which stamps the state each touches.
+    builds: u64,
+    boxes: Vec<Node>,
+    roots: [Option<usize>; 4],
+    parent: usize,
+
+    /// What the ids made at this point are hashed with: the nearest
+    /// ancestor's id, with every `keyed` key since mixed in.
+    seeds: Vec<u64>,
+    ids: HashSet<Id>,
+    last: Tree,
+    state: HashMap<(Id, TypeId), Slot>,
+    route: Route,
+    requests: Requests,
+    asked_close: Cell<bool>,
+}
+
+impl Default for Ui {
+    fn default() -> Ui {
+        Ui::new()
+    }
+}
+
+impl Ui {
+    /// A `Ui` with the built-in palette, `Palette::default()`.
+    pub fn new() -> Ui {
+        let none = Size {
+            width: 0,
+            height: 0,
+        };
+        Ui {
+            palette: Palette::default(),
+            window: none,
+            metrics: Metrics {
+                cell: none,
+                large_cell: none,
+            },
+            now_ms: 0,
+            events: Vec::new(),
+            builds: 0,
+            boxes: Vec::new(),
+            roots: [None; 4],
+            parent: 0,
+            seeds: Vec::new(),
+            ids: HashSet::new(),
+            last: Tree::default(),
+            state: HashMap::new(),
+            route: Route::default(),
+            requests: Requests::default(),
+            asked_close: Cell::new(false),
+        }
+    }
+
+    /// Runs one frame of `build` and draws it. A frame with events is
+    /// built twice, and the second build, which gets no events, is drawn.
+    pub fn frame(&mut self, input: FrameInput, mut build: impl FnMut(&mut Ui)) -> Scene {
+        let twice = !input.events.is_empty();
+        let (window, metrics, now_ms) = (input.window, input.metrics, input.now_ms);
+        self.begin(input);
+        build(self);
+        if twice {
+            self.finish();
+            self.begin(FrameInput {
+                window,
+                metrics,
+                now_ms,
+                events: Vec::new(),
+            });
+            build(self);
+        }
+        self.end()
+    }
+
+    /// Starts one build: routes `input`'s events to the last build's boxes
+    /// and opens the root box.
+    fn begin(&mut self, input: FrameInput) {
+        self.window = input.window;
+        self.metrics = input.metrics;
+        self.now_ms = input.now_ms;
+        self.events = input.events;
+        self.builds += 1;
+        self.asked_close.set(false);
+        self.route.take(&self.events, &self.last);
+        self.boxes.clear();
+        self.roots = [None; 4];
+        self.ids.clear();
+        self.seeds.clear();
+        self.seeds.push(0);
+        self.parent = self.push_root(Layer::Window);
+        self.boxes[self.parent].look.fill = Some(self.palette.background);
+    }
+
+    /// Lays the build out and draws it.
+    fn end(&mut self) -> Scene {
+        self.finish();
+        draw::draw(&self.last, self.metrics)
+    }
+
+    /// Lays the build out and keeps it as the last build.
+    fn finish(&mut self) {
+        layout::layout(&mut self.boxes, self.metrics);
+        let boxes = std::mem::take(&mut self.boxes);
+        let mut order: Vec<usize> = (0..boxes.len()).collect();
+        order.sort_by_key(|&i| boxes[i].layer);
+        let index = (boxes.iter().enumerate())
+            .filter(|(_, node)| node.id != Id::NONE)
+            .map(|(i, node)| (node.id, i))
+            .collect();
+        self.last = Tree {
+            boxes,
+            order,
+            index,
+            roots: self.roots,
+        };
+        let builds = self.builds;
+        self.state.retain(|_, slot| slot.touched.get() == builds);
+        self.route.forget_missing(&self.last);
+        if let Some(cursor) = self.route.cursor(&self.last) {
+            self.requests.cursor = Some(cursor);
+        }
+        if self.route.close && !self.asked_close.get() {
+            self.requests.close = true;
+        }
+    }
+
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
+    pub fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
+    }
+
+    fn push_root(&mut self, layer: Layer) -> usize {
+        let spec = Spec {
+            width: Length::Px(self.window.width),
+            height: Length::Px(self.window.height),
+            clip: true,
+            ..Spec::default()
+        };
+        self.boxes
+            .push(Node::new(layer, None, &spec, Look::default()));
+        self.roots[layer as usize] = Some(self.boxes.len() - 1);
+        self.boxes.len() - 1
+    }
+
+    fn push(&mut self, spec: &Spec) -> usize {
+        let mut spec = *spec;
+        if spec.id != Id::NONE && !self.ids.insert(spec.id) {
+            if cfg!(debug_assertions) {
+                panic!("two boxes in one frame have the id {:?}", spec.id);
+            }
+            spec.id = Id::NONE;
+        }
+        let look = self.look(&spec);
+        let parent = self.parent;
+        let index = self.boxes.len();
+        let layer = self.boxes[parent].layer;
+        self.boxes.push(Node::new(layer, Some(parent), &spec, look));
+        match self.boxes[parent].last_child {
+            Some(last) => self.boxes[last].next_sibling = Some(index),
+            None => self.boxes[parent].first_child = Some(index),
+        }
+        self.boxes[parent].last_child = Some(index);
+        index
+    }
+
+    /// The look of a box in its state now, faded from its last, with the
+    /// text colour always set.
+    fn look(&mut self, spec: &Spec) -> Look {
+        let foreground = self.palette.foreground;
+        let with_text = |look: Look| Look {
+            text: Some(look.text.unwrap_or(foreground)),
+            ..look
+        };
+        let id = spec.id;
+        if id == Id::NONE
+            || (spec.hovered.is_none() && spec.pressed.is_none() && spec.focused.is_none())
+        {
+            return with_text(spec.look);
+        }
+        let states = [
+            (self.route.capture == id, spec.pressed),
+            (self.route.hovered(id), spec.hovered),
+            (self.route.focus == id, spec.focused),
+        ];
+        let target = (states.into_iter())
+            .find_map(|(on, look)| look.filter(|_| on))
+            .unwrap_or(spec.look);
+        let target = with_text(target);
+        let now_ms = self.now_ms;
+        let mut fade = self.kept::<Fade>(id).unwrap_or(Fade {
+            from: target,
+            to: target,
+            progress: Anim {
+                value: 1.0,
+                target: 1.0,
+                ms: now_ms,
+            },
+        });
+        if target != fade.to {
+            fade.from = fade.shown();
+            fade.to = target;
+            fade.progress.value = 0.0;
+            fade.progress.target = 0.0;
+        }
+        fade.progress.toward(1.0, now_ms);
+        if fade.progress.value < 1.0 {
+            self.requests.again = true;
+        }
+        self.set_state(id, fade);
+        fade.shown()
+    }
+
+    fn signal(&self, id: Id) -> Signal {
+        if id == Id::NONE {
+            return Signal::default();
+        }
+        self.route.signal(id, self.rect(id).unwrap_or_default())
+    }
+
+    pub fn leaf(&mut self, spec: Spec) -> Signal {
+        let index = self.push(&spec);
+        self.signal(self.boxes[index].id)
+    }
+
+    pub fn group(&mut self, spec: Spec, children: impl FnOnce(&mut Ui)) -> Signal {
+        let index = self.push(&spec);
+        let id = self.boxes[index].id;
+        let signal = self.signal(id);
+        let parent = std::mem::replace(&mut self.parent, index);
+        if id != Id::NONE {
+            self.seeds.push(id.0);
+        }
+        children(self);
+        if id != Id::NONE {
+            self.seeds.pop();
+        }
+        self.parent = parent;
+        signal
+    }
+
+    /// Builds `children` on `layer`, as children of that layer's root,
+    /// which is the size of the window.
+    pub fn layer(&mut self, layer: Layer, children: impl FnOnce(&mut Ui)) {
+        let root = match self.roots[layer as usize] {
+            Some(root) => root,
+            None => self.push_root(layer),
+        };
+        let parent = std::mem::replace(&mut self.parent, root);
+        children(self);
+        self.parent = parent;
+    }
+
+    /// An id from the nearest ancestor with an id and `label`. Only the part
+    /// of `label` from a `##` mark on is hashed, when it has one.
+    pub fn id(&self, label: &str) -> Id {
+        let hashed = label.find("##").map_or(label, |mark| &label[mark..]);
+        let seed = self.seeds.last().copied().unwrap_or(0);
+        Id(hash(seed, hashed).max(1))
+    }
+
+    /// Runs `children` with `key` mixed into every id made inside.
+    pub fn keyed<K: Hash>(&mut self, key: K, children: impl FnOnce(&mut Ui)) {
+        let seed = self.seeds.last().copied().unwrap_or(0);
+        self.seeds.push(hash(seed, key));
+        children(self);
+        self.seeds.pop();
+    }
+
+    /// Where the box with this id was in the last frame.
+    pub fn rect(&self, id: Id) -> Option<Rect> {
+        self.last.find(id).map(|node| node.rect)
+    }
+
+    fn kept<T: Clone + 'static>(&self, id: Id) -> Option<T> {
+        let slot = self.state.get(&(id, TypeId::of::<T>()))?;
+        slot.touched.set(self.builds);
+        slot.value.downcast_ref::<T>().cloned()
+    }
+
+    /// The state kept for this id, or its default.
+    pub fn state<T: Clone + Default + 'static>(&self, id: Id) -> T {
+        self.kept(id).unwrap_or_default()
+    }
+
+    /// Keeps `value` for this id. State lives as long as a frame keeps touching it.
+    pub fn set_state<T: Clone + 'static>(&mut self, id: Id, value: T) {
+        if id == Id::NONE {
+            return;
+        }
+        let slot = Slot {
+            value: Box::new(value),
+            touched: Cell::new(self.builds),
+        };
+        self.state.insert((id, TypeId::of::<T>()), slot);
+    }
+
+    /// Steps a value toward `target` and asks for another frame until it arrives.
+    pub fn animate(&mut self, id: Id, target: f32) -> f32 {
+        let now_ms = self.now_ms;
+        let mut anim = self.kept::<Anim>(id).unwrap_or(Anim {
+            value: target,
+            target,
+            ms: now_ms,
+        });
+        anim.toward(target, now_ms);
+        if anim.value != target {
+            self.requests.again = true;
+        }
+        self.set_state(id, anim);
+        anim.value
+    }
+
+    /// The key presses meant for the box with this id, if it has focus. They
+    /// are removed, so nothing else sees them.
+    pub fn take_keys(&mut self, id: Id) -> Vec<KeyEvent> {
+        if id == Id::NONE || id != self.route.focus {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.route.keys)
+    }
+
+    /// The text typed or committed for the box with this id, if it has focus.
+    pub fn take_text(&mut self, id: Id) -> String {
+        if id == Id::NONE || id != self.route.focus {
+            return String::new();
+        }
+        std::mem::take(&mut self.route.text)
+    }
+
+    /// The modifier keys held now.
+    pub fn mods(&self) -> Mods {
+        self.route.mods
+    }
+
+    /// Milliseconds since the app started, as of this frame.
+    pub fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+
+    pub fn set_title(&mut self, title: &str) {
+        self.requests.title = Some(title.to_string());
+    }
+
+    /// Asks for a frame at this time, for a rule that waits.
+    pub fn wake_at(&mut self, ms: u64) {
+        let wake_at = self.requests.wake_at.map_or(ms, |earlier| earlier.min(ms));
+        self.requests.wake_at = Some(wake_at);
+    }
+
+    /// The text an input method is composing for the focused box.
+    pub fn composing(&self, id: Id) -> Option<&str> {
+        let composing = self.route.composing.as_str();
+        (id != Id::NONE && id == self.route.focus && !composing.is_empty()).then_some(composing)
+    }
+
+    /// Every event of this build, for an app that wants them raw.
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
+    pub fn focus(&mut self, id: Id) {
+        self.route.focus = id;
+    }
+
+    /// Whether the compositor asked the window to close in this build.
+    /// Calling it keeps una from closing the window on its own.
+    pub fn close_requested(&self) -> bool {
+        self.asked_close.set(true);
+        self.route.close
+    }
+
+    /// Ends `App::run` after this frame.
+    pub fn close(&mut self) {
+        self.requests.close = true;
+    }
+
+    pub fn take_requests(&mut self) -> Requests {
+        std::mem::take(&mut self.requests)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test::{self, frame, frames};
+    use super::*;
+    use crate::scene::Shape;
+
+    const WINDOW: Size = Size {
+        width: 1000,
+        height: 800,
+    };
+
+    fn text(text: &str) -> Spec<'_> {
+        Spec {
+            text,
+            width: Length::Text,
+            height: Length::Text,
+            ..Spec::default()
+        }
+    }
+
+    #[test]
+    fn a_label_with_a_mark_shows_the_part_before_it_and_is_known_by_the_part_after() {
+        let mut ids = Vec::new();
+        frame(WINDOW, |ui| {
+            ids = vec![
+                ui.id("Open##file"),
+                ui.id("Save##file"),
+                ui.id("Open##edit"),
+            ];
+            ui.leaf(Spec {
+                id: ids[0],
+                ..text("Open##file")
+            });
+        });
+        assert_eq!(ids[0], ids[1]);
+        assert_ne!(ids[0], ids[2]);
+        let frame = frame(WINDOW, |ui| {
+            ui.leaf(text("Open##file"));
+        });
+        assert_eq!(frame.rect_of("Open").width, 40);
+    }
+
+    #[test]
+    fn an_id_is_made_from_the_nearest_ancestor_with_an_id() {
+        let mut ids = Vec::new();
+        frame(WINDOW, |ui| {
+            let outer = ui.id("outer");
+            let top = ui.id("item");
+            ui.group(
+                Spec {
+                    id: outer,
+                    ..Spec::default()
+                },
+                |ui| {
+                    let inner = ui.id("item");
+                    ui.group(Spec::default(), |ui| ids.push(ui.id("item")));
+                    ids.extend([top, inner]);
+                },
+            );
+        });
+        assert_eq!(ids[0], ids[2]);
+        assert_ne!(ids[1], ids[2]);
+    }
+
+    #[test]
+    fn keyed_gives_the_same_label_a_different_id_per_key() {
+        let mut ids = Vec::new();
+        frame(WINDOW, |ui| {
+            for key in ["a", "b", "a"] {
+                ui.keyed(key, |ui| ids.push(ui.id("row")));
+            }
+            ids.push(ui.id("row"));
+        });
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids[0], ids[2]);
+        assert_ne!(ids[0], ids[3]);
+    }
+
+    #[test]
+    #[should_panic(expected = "two boxes in one frame")]
+    fn two_boxes_with_one_id_panic_in_a_debug_build() {
+        frame(WINDOW, |ui| {
+            let id = ui.id("twice");
+            ui.leaf(Spec {
+                id,
+                ..Spec::default()
+            });
+            ui.leaf(Spec {
+                id,
+                ..Spec::default()
+            });
+        });
+    }
+
+    #[test]
+    fn state_is_kept_while_frames_touch_it_and_dropped_after_one_that_does_not() {
+        let mut seen = Vec::new();
+        let mut step = 0;
+        frames(WINDOW, vec![(0, vec![]); 4], |ui| {
+            let id = ui.id("counter");
+            match step {
+                0 => ui.set_state(id, 7u32),
+                1 => seen.push(ui.state::<u32>(id)),
+                2 => {}
+                _ => seen.push(ui.state::<u32>(id)),
+            }
+            step += 1;
+        });
+        assert_eq!(seen, [7, 0]);
+    }
+
+    #[test]
+    fn state_of_one_type_does_not_answer_for_another() {
+        frame(WINDOW, |ui| {
+            let id = ui.id("box");
+            ui.set_state(id, 3u32);
+            assert_eq!(ui.state::<u32>(id), 3);
+            assert_eq!(ui.state::<i64>(id), 0);
+            ui.set_state(Id::NONE, 5u32);
+            assert_eq!(ui.state::<u32>(Id::NONE), 0);
+        });
+    }
+
+    #[test]
+    fn rect_gives_where_a_box_was_in_the_last_frame() {
+        let mut rects = Vec::new();
+        frames(WINDOW, vec![(0, vec![]); 2], |ui| {
+            let id = ui.id("box");
+            rects.push(ui.rect(id));
+            ui.leaf(Spec {
+                id,
+                width: Length::Px(30),
+                height: Length::Px(40),
+                ..Spec::default()
+            });
+        });
+        let placed = Rect {
+            x: 0,
+            y: 0,
+            width: 30,
+            height: 40,
+        };
+        assert_eq!(rects, [None, Some(placed)]);
+    }
+
+    #[test]
+    fn animate_covers_the_range_in_a_tenth_of_a_second_and_asks_for_frames_until_it_arrives() {
+        let steps = vec![(0, vec![]), (1000, vec![]), (1050, vec![]), (1100, vec![])];
+        let mut values = Vec::new();
+        let mut target = 0.0;
+        let frames = frames(WINDOW, steps, |ui| {
+            let id = ui.id("fade");
+            values.push(ui.animate(id, target));
+            target = 1.0;
+        });
+        assert_eq!(values, [0.0, 0.0, 0.5, 1.0]);
+        let again: Vec<bool> = frames.iter().map(|frame| frame.requests.again).collect();
+        assert_eq!(again, [false, true, true, false]);
+    }
+
+    #[test]
+    fn animate_moves_only_when_the_time_has_moved() {
+        let mut values = Vec::new();
+        let mut target = 0.0;
+        frames(
+            WINDOW,
+            vec![(0, vec![]), (10, vec![]), (10, vec![])],
+            |ui| {
+                let id = ui.id("fade");
+                values.push(ui.animate(id, target));
+                target = 1.0;
+            },
+        );
+        assert_eq!(values, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_frame_draws_the_background_then_each_box_in_build_order() {
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let blue = [0.0, 0.0, 1.0, 1.0];
+        let frame = frame(WINDOW, |ui| {
+            ui.group(
+                Spec {
+                    width: Length::Px(200),
+                    height: Length::Px(100),
+                    pad: [5, 5, 5, 5],
+                    look: Look {
+                        fill: Some(red),
+                        ..Look::default()
+                    },
+                    radius: 4,
+                    clip: true,
+                    ..Spec::default()
+                },
+                |ui| {
+                    ui.leaf(Spec {
+                        width: Length::Px(50),
+                        height: Length::Text,
+                        text: "hi",
+                        align: Align::End,
+                        look: Look {
+                            text: Some(blue),
+                            ..Look::default()
+                        },
+                        ..Spec::default()
+                    });
+                },
+            );
+        });
+        let background = Palette::default().background;
+        let shapes = &frame.scene.shapes;
+        assert_eq!(shapes.len(), 7);
+        assert!(
+            matches!(shapes[0], Shape::Clip { rect } if rect.width == 1000 && rect.height == 800)
+        );
+        assert!(
+            matches!(shapes[1], Shape::Rect { rect, color } if rect.width == 1000 && color == background)
+        );
+        assert!(
+            matches!(shapes[2], Shape::Clip { rect } if rect == Rect { x: 0, y: 0, width: 210, height: 110 })
+        );
+        assert!(matches!(
+            shapes[3],
+            Shape::Rounded { rect, radius: 4, fill, .. } if rect.width == 210 && fill == red
+        ));
+        assert!(matches!(
+            &shapes[4],
+            Shape::Text { at, text, color, .. } if *at == Point { x: 35, y: 5 } && text == "hi" && *color == blue
+        ));
+        assert!(matches!(shapes[5], Shape::Unclip));
+        assert!(matches!(shapes[6], Shape::Unclip));
+    }
+
+    #[test]
+    fn text_with_the_default_look_is_drawn_in_the_palettes_foreground() {
+        let frame = frame(WINDOW, |ui| {
+            ui.leaf(text("plain"));
+        });
+        let foreground = Palette::default().foreground;
+        assert!(frame.scene.shapes.iter().any(|shape| matches!(
+            shape,
+            Shape::Text { text, color, .. } if text == "plain" && *color == foreground
+        )));
+    }
+
+    #[test]
+    fn a_border_without_a_radius_is_drawn_as_four_lines_over_the_fill() {
+        let frame = frame(WINDOW, |ui| {
+            ui.leaf(Spec {
+                width: Length::Px(40),
+                height: Length::Px(30),
+                look: Look {
+                    fill: Some([1.0; 4]),
+                    border: Some([0.5; 4]),
+                    ..Look::default()
+                },
+                ..Spec::default()
+            });
+        });
+        let rects: Vec<(Rect, Rgba)> = (frame.scene.shapes.iter())
+            .filter_map(|shape| match shape {
+                Shape::Rect { rect, color } => Some((*rect, *color)),
+                _ => None,
+            })
+            .skip(1)
+            .collect();
+        assert_eq!(rects.len(), 5);
+        assert_eq!(rects[0].1, [1.0; 4]);
+        assert!(rects[1..].iter().all(|(_, color)| *color == [0.5; 4]));
+        assert_eq!(rects[1].0.width, 40);
+    }
+
+    #[test]
+    fn text_wider_than_its_box_is_cut_with_an_ellipsis_and_centred_text_sits_in_the_middle() {
+        let frame = frame(WINDOW, |ui| {
+            ui.leaf(Spec {
+                width: Length::Px(50),
+                height: Length::Text,
+                text: "a long label",
+                ..Spec::default()
+            });
+            ui.leaf(Spec {
+                width: Length::Px(50),
+                height: Length::Text,
+                text: "ab",
+                align: Align::Center,
+                ..Spec::default()
+            });
+        });
+        let texts: Vec<(Point, &str)> = (frame.scene.shapes.iter())
+            .filter_map(|shape| match shape {
+                Shape::Text { at, text, .. } => Some((*at, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts[0], (Point { x: 0, y: 0 }, "a lo…"));
+        assert_eq!(texts[1], (Point { x: 15, y: 20 }, "ab"));
+    }
+
+    #[test]
+    fn a_menu_face_is_measured_in_the_large_cell() {
+        let frame = frame(WINDOW, |ui| {
+            ui.leaf(Spec {
+                face: Face::Menu,
+                width: Length::Cells(3),
+                ..text("menu")
+            });
+        });
+        assert_eq!(frame.rect_of("menu").width, 36);
+        assert_eq!(frame.rect_of("menu").height, 25);
+    }
+
+    #[test]
+    fn requests_gather_the_title_the_earliest_wake_and_a_close() {
+        let frames = frames(WINDOW, vec![(0, vec![]), (5, vec![])], |ui| {
+            if ui.now_ms() == 0 {
+                ui.set_title("una");
+                ui.wake_at(500);
+                ui.wake_at(300);
+            } else {
+                ui.close();
+            }
+        });
+        assert_eq!(frames[0].requests.title.as_deref(), Some("una"));
+        assert_eq!(frames[0].requests.wake_at, Some(300));
+        assert!(!frames[0].requests.close);
+        assert_eq!(frames[1].requests.title, None);
+        assert!(frames[1].requests.close);
+    }
+
+    #[test]
+    fn una_closes_the_window_unless_the_app_asks_about_a_close_request() {
+        let close = vec![(0, vec![Event::CloseRequested])];
+        let frames_unasked = frames(WINDOW, close.clone(), |_| {});
+        assert!(frames_unasked[0].requests.close);
+        let mut asked = Vec::new();
+        let frames_asked = frames(WINDOW, close, |ui| asked.push(ui.close_requested()));
+        assert!(!frames_asked[0].requests.close);
+        assert_eq!(asked, [true, false]);
+    }
+
+    /// The fill of the first rectangle drawn at `rect`.
+    fn fill_at(frame: &test::Frame, at: Rect) -> Option<Rgba> {
+        frame.scene.shapes.iter().find_map(|shape| match shape {
+            Shape::Rect { rect, color } if *rect == at => Some(*color),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_hover_and_press_looks_fade_in_over_a_tenth_of_a_second() {
+        let plain = [0.0, 0.0, 0.0, 1.0];
+        let hovered = [1.0, 0.0, 0.0, 1.0];
+        let pressed = [0.0, 1.0, 0.0, 1.0];
+        let steps = vec![
+            (0, vec![]),
+            (0, vec![test::move_to((10.0, 10.0))]),
+            (50, vec![]),
+            (100, vec![]),
+            (100, vec![test::press((10.0, 10.0), 100)]),
+            (200, vec![]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            let fill = |color| Look {
+                fill: Some(color),
+                ..Look::default()
+            };
+            ui.leaf(Spec {
+                id: ui.id("button"),
+                width: Length::Px(40),
+                height: Length::Px(20),
+                click: true,
+                look: fill(plain),
+                hovered: Some(fill(hovered)),
+                pressed: Some(fill(pressed)),
+                ..Spec::default()
+            });
+        });
+        let at = Rect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 20,
+        };
+        let fills: Vec<Option<Rgba>> = frames.iter().map(|frame| fill_at(frame, at)).collect();
+        let halfway = mix(plain, hovered, 0.5);
+        assert_eq!(
+            fills,
+            [plain, plain, halfway, hovered, hovered, pressed].map(Some)
+        );
+        let again: Vec<bool> = frames.iter().map(|frame| frame.requests.again).collect();
+        assert_eq!(again, [false, true, true, false, true, false]);
+    }
+
+    #[test]
+    fn the_focused_look_shows_only_when_no_hover_or_press_look_holds() {
+        let focused = [0.0, 0.0, 1.0, 1.0];
+        let steps = vec![
+            (0, vec![]),
+            (0, vec![Event::Key(test::key(crate::input::Key::Tab))]),
+            (100, vec![]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(Spec {
+                id: ui.id("field"),
+                width: Length::Px(40),
+                height: Length::Px(20),
+                focus: true,
+                focused: Some(Look {
+                    border: Some(focused),
+                    ..Look::default()
+                }),
+                ..Spec::default()
+            });
+        });
+        let at = Rect {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 1,
+        };
+        assert_eq!(fill_at(&frames[0], at), None);
+        assert_eq!(fill_at(&frames[2], at), Some(focused));
+    }
+
+    #[test]
+    fn a_click_changes_what_the_same_frame_draws() {
+        let mut count = 0;
+        let steps = vec![(0, vec![]), (10, test::click((10.0, 30.0), 10))];
+        let frames = frames(WINDOW, steps, |ui| {
+            let label = format!("clicked {count} times");
+            ui.leaf(text(&label));
+            let button = ui.leaf(Spec {
+                id: ui.id("Click"),
+                click: true,
+                ..text("Click")
+            });
+            if button.clicked {
+                count += 1;
+            }
+        });
+        assert_eq!(count, 1);
+        frames[0].rect_of("clicked 0 times");
+        frames[1].rect_of("clicked 1 times");
+        assert!(
+            frames[1].scene.shapes.iter().any(
+                |shape| matches!(shape, Shape::Text { text, .. } if text == "clicked 1 times")
+            )
+        );
+    }
+
+    #[test]
+    fn the_test_frame_has_the_cells_the_issue_names() {
+        assert_eq!(
+            test::metrics().cell,
+            Size {
+                width: 10,
+                height: 20
+            }
+        );
+        assert_eq!(
+            test::metrics().large_cell,
+            Size {
+                width: 12,
+                height: 25
+            }
+        );
+    }
+}

@@ -1,8 +1,9 @@
 use crate::grid::{CellRect, Point, Rect, Size, scaled};
 use crate::theme::Rgba;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub enum Face {
+    #[default]
     Chrome,
     ChromeBold,
     Menu,

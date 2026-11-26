@@ -19,6 +19,17 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Fonts`, which loads a monospace font and rasterizes one glyph at a time as a coverage mask. A character the font lacks is drawn from another installed font.
 - `columns`, the number of cells a string takes, with wide characters taking two.
 - `Palette`, the colours of an Omarchy theme, and `Theme`, which reads the current Omarchy theme and reads it again when the file changes.
+- `Ui`, the tree of boxes an app rebuilds every frame. `leaf` and `group` add a box from a `Spec` and return its `Signal`.
+- `Spec`, what a box is for one frame: its `Flow`, a `Length` on each axis, padding, text, `Align`, face, a `Look` for each state, and the input it takes.
+- Layout in whole pixels. Lengths are cells, pixels, the text, the children, or a weighted share with `Fill`. Nothing shrinks, and a clipping box cuts off what runs past it.
+- `Id`, a box's identity from frame to frame, made by `Ui::id` and `Ui::keyed`. The part of a label from a `##` mark on is hashed into the id and not shown.
+- State kept per id with `state` and `set_state`, and dropped after a frame that does not touch it. `animate` steps a value toward a target, covering 0 to 1 in a tenth of a second.
+- Hover, press and focus looks. una picks a box's look from the hit test and fades from one look to the next. Text with no colour in its look is drawn in the palette's `foreground`.
+- `Event`, `KeyEvent`, `Key`, `Mods`, `Button` and `Cursor`, the input una takes, as plain data. `Chord::parse` reads a chord such as `ctrl+shift+p`.
+- Hit testing against the last frame's boxes, with the pointer captured by a press, double clicks, keyboard focus, Tab order, and typed text for a box that takes it.
+- `Layer`, for boxes drawn above the window's. A box on `Layer::Popup` or higher keeps the pointer from the boxes under it. While `Layer::Modal` has boxes, the layers below take no input.
+- `Ui::scroll`, a box whose content scrolls, and `Ui::rows`, which builds only the rows in view.
+- `Ui::frame`, which runs one frame. It builds a frame with events twice, so a click's change shows in the same frame. `Requests` holds what the app wants from the window after a frame, such as a cursor, a title or another frame.
 
 ## [0.1.0] - 2026-11-26
 

@@ -1,0 +1,764 @@
+use std::collections::HashMap;
+
+use super::{Id, Layer, Node, Signal, Tree};
+use crate::grid::Rect;
+use crate::input::{Button, Cursor, Event, Key, KeyEvent, Mods};
+
+const DOUBLE_CLICK_MS: u32 = 400;
+const DOUBLE_CLICK_PX: f64 = 4.0;
+
+/// What one build's events did to one box.
+#[derive(Clone, Copy, Default)]
+struct Hits {
+    pressed: bool,
+    clicked: bool,
+    double_clicked: bool,
+    right_clicked: bool,
+    middle_clicked: bool,
+    activated: bool,
+    dragged: (f64, f64),
+    scrolled: (f64, f64),
+}
+
+#[derive(Clone, Copy)]
+struct Click {
+    id: Id,
+    time_ms: u32,
+    at: (f64, f64),
+}
+
+/// Where the pointer and the keyboard are, across frames, and what the
+/// events of the current build did.
+#[derive(Default)]
+pub(super) struct Route {
+    pointer: Option<(f64, f64)>,
+
+    /// The box the pointer is over, among those that take it.
+    hot: Id,
+
+    /// The box the left button went down on, while it is down.
+    pub capture: Id,
+
+    /// The boxes the right and middle buttons went down on.
+    down: [Id; 2],
+    last_click: Option<Click>,
+    pub focus: Id,
+    pub mods: Mods,
+    pub composing: String,
+    hits: HashMap<Id, Hits>,
+    pub keys: Vec<KeyEvent>,
+    pub text: String,
+
+    /// The compositor asked the window to close in this build.
+    pub close: bool,
+}
+
+impl Tree {
+    /// Whether the modal layer has boxes, so the layers under it take no input.
+    fn modal(&self) -> bool {
+        self.roots[Layer::Modal as usize].is_some_and(|root| self.boxes[root].first_child.is_some())
+    }
+
+    fn takes_input(&self, node: &Node) -> bool {
+        !self.modal() || node.layer >= Layer::Modal
+    }
+
+    /// The topmost box at `at` that `wants` picks. A box on `Popup` or
+    /// higher stops the search whether or not it is picked.
+    fn hit(&self, at: (f64, f64), wants: impl Fn(&Node) -> bool) -> Id {
+        let picked = |node: &Node| node.id != Id::NONE && wants(node);
+        (self.order.iter().rev())
+            .map(|&i| &self.boxes[i])
+            .find(|node| {
+                // a layer root is the whole window and stops nothing
+                let blocks = node.layer >= Layer::Popup && node.parent.is_some();
+                (picked(node) || blocks)
+                    && self.takes_input(node)
+                    && node.visible.contains(at.0, at.1)
+            })
+            .filter(|node| picked(node))
+            .map_or(Id::NONE, |node| node.id)
+    }
+
+    /// The boxes Tab moves through: those that take focus on the modal
+    /// layer while it has boxes, else on the highest layer that has one.
+    fn tab_order(&self) -> Vec<Id> {
+        let focusable = |layer: Layer| {
+            (self.boxes.iter())
+                .filter(move |node| node.focus && node.id != Id::NONE && node.layer == layer)
+                .map(|node| node.id)
+        };
+        if self.modal() {
+            return focusable(Layer::Modal).collect();
+        }
+        (LAYERS_DOWN.iter())
+            .map(|&layer| focusable(layer).collect::<Vec<Id>>())
+            .find(|ids| !ids.is_empty())
+            .unwrap_or_default()
+    }
+}
+
+const LAYERS_DOWN: [Layer; 4] = [Layer::Tooltip, Layer::Modal, Layer::Popup, Layer::Window];
+
+fn clickable(node: &Node) -> bool {
+    node.click || node.focus
+}
+
+impl Route {
+    /// Routes one build's events to the boxes of `tree`, the last build.
+    pub fn take(&mut self, events: &[Event], tree: &Tree) {
+        self.hits.clear();
+        self.keys.clear();
+        self.text.clear();
+        self.close = false;
+        for event in events {
+            match event {
+                Event::Key(key) => self.key(key, tree),
+                Event::Text(text) => {
+                    if self.focused(tree).is_some() {
+                        self.text.push_str(text);
+                    }
+                }
+                Event::Composing(text) => self.composing.clone_from(text),
+                Event::PointerMoved { at } => self.move_to(*at),
+                Event::PointerButton {
+                    button,
+                    pressed,
+                    at,
+                    time_ms,
+                } => {
+                    self.move_to(*at);
+                    self.button(*button, *pressed, *at, *time_ms, tree);
+                }
+                Event::Scroll { at, rows, columns } => {
+                    self.move_to(*at);
+                    let target = tree.hit(*at, |node| node.scroll);
+                    if target != Id::NONE {
+                        let hits = self.hits.entry(target).or_default();
+                        hits.scrolled.0 += columns;
+                        hits.scrolled.1 += rows;
+                    }
+                }
+                Event::PointerLeft => self.pointer = None,
+                Event::Mods(mods) => self.mods = *mods,
+                Event::Focus(false) => self.mods = Mods::default(),
+                Event::Focus(true) => {}
+                Event::CloseRequested => self.close = true,
+            }
+        }
+        self.hot = self.pointer.map_or(Id::NONE, |at| tree.hit(at, clickable));
+    }
+
+    fn move_to(&mut self, at: (f64, f64)) {
+        if let (Some(from), true) = (self.pointer, self.capture != Id::NONE) {
+            let dragged = &mut self.hits.entry(self.capture).or_default().dragged;
+            dragged.0 += at.0 - from.0;
+            dragged.1 += at.1 - from.1;
+        }
+        self.pointer = Some(at);
+    }
+
+    fn button(&mut self, button: Button, pressed: bool, at: (f64, f64), time_ms: u32, tree: &Tree) {
+        let target = tree.hit(at, clickable);
+        match (button, pressed) {
+            (Button::Left, true) => {
+                self.capture = target;
+                if target != Id::NONE {
+                    self.hits.entry(target).or_default().pressed = true;
+                    if tree.find(target).is_some_and(|node| node.focus) {
+                        self.focus = target;
+                    }
+                }
+            }
+            (Button::Left, false) => {
+                let captured = std::mem::take(&mut self.capture);
+                if captured != Id::NONE && captured == target {
+                    self.click(target, time_ms, at);
+                }
+            }
+            (Button::Right, true) => self.down[0] = target,
+            (Button::Middle, true) => self.down[1] = target,
+            (Button::Right, false) => {
+                if std::mem::take(&mut self.down[0]) == target && target != Id::NONE {
+                    self.hits.entry(target).or_default().right_clicked = true;
+                }
+            }
+            (Button::Middle, false) => {
+                if std::mem::take(&mut self.down[1]) == target && target != Id::NONE {
+                    self.hits.entry(target).or_default().middle_clicked = true;
+                }
+            }
+            (Button::Other(_), _) => {}
+        }
+    }
+
+    fn click(&mut self, id: Id, time_ms: u32, at: (f64, f64)) {
+        let double = self.last_click.is_some_and(|last| {
+            last.id == id
+                && time_ms.wrapping_sub(last.time_ms) <= DOUBLE_CLICK_MS
+                && (at.0 - last.at.0).hypot(at.1 - last.at.1) <= DOUBLE_CLICK_PX
+        });
+        let hits = self.hits.entry(id).or_default();
+        hits.clicked = true;
+        if double {
+            hits.double_clicked = true;
+            self.last_click = None;
+        } else {
+            self.last_click = Some(Click { id, time_ms, at });
+        }
+    }
+
+    /// The focused box, while it is in the last build and not under a modal.
+    fn focused<'t>(&self, tree: &'t Tree) -> Option<&'t Node> {
+        (tree.find(self.focus)).filter(|node| tree.takes_input(node))
+    }
+
+    fn key(&mut self, key: &KeyEvent, tree: &Tree) {
+        if !key.pressed {
+            return;
+        }
+        let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.logo;
+        if key.key == Key::Tab && plain {
+            self.tab(key.mods.shift, tree);
+            return;
+        }
+        let Some(node) = self.focused(tree) else {
+            return;
+        };
+        let types = plain && matches!(key.key, Key::Char(_) | Key::Space);
+        if types && node.types {
+            if let Some(text) = &key.text {
+                self.text.push_str(text);
+            }
+            return;
+        }
+        if matches!(key.key, Key::Enter | Key::Space) {
+            self.hits.entry(self.focus).or_default().activated = true;
+        }
+        self.keys.push(key.clone());
+    }
+
+    fn tab(&mut self, back: bool, tree: &Tree) {
+        let order = tree.tab_order();
+        if order.is_empty() {
+            return;
+        }
+        let last = order.len() - 1;
+        let next = match (order.iter().position(|&id| id == self.focus), back) {
+            (Some(i), false) => (i + 1) % order.len(),
+            (Some(i), true) => i.checked_sub(1).unwrap_or(last),
+            (None, false) => 0,
+            (None, true) => last,
+        };
+        self.focus = order[next];
+    }
+
+    /// Whether the pointer is over the box with this id, and no other
+    /// box holds it.
+    pub fn hovered(&self, id: Id) -> bool {
+        self.hot == id && (self.capture == Id::NONE || self.capture == id)
+    }
+
+    pub fn signal(&self, id: Id, rect: Rect) -> Signal {
+        let hits = self.hits.get(&id).copied().unwrap_or_default();
+        let hovered = self.hovered(id);
+        let held = self.capture == id;
+        let at = (self.pointer)
+            .filter(|_| hovered || held)
+            .map(|(x, y)| (x - rect.x as f64, y - rect.y as f64));
+        Signal {
+            id,
+            rect,
+            hovered,
+            pressed: hits.pressed,
+            held,
+            clicked: hits.clicked,
+            double_clicked: hits.double_clicked,
+            right_clicked: hits.right_clicked,
+            middle_clicked: hits.middle_clicked,
+            dragged: hits.dragged,
+            scrolled: hits.scrolled,
+            at,
+            focused: self.focus == id,
+            activated: hits.activated,
+        }
+    }
+
+    /// Drops focus from a box the new build no longer has.
+    pub fn forget_missing(&mut self, tree: &Tree) {
+        if tree.find(self.focus).is_none() {
+            self.focus = Id::NONE;
+        }
+    }
+
+    /// The pointer's shape over `tree`, while the pointer is in the window.
+    pub fn cursor(&self, tree: &Tree) -> Option<Cursor> {
+        self.pointer?;
+        let over = if self.capture != Id::NONE {
+            self.capture
+        } else {
+            self.hot
+        };
+        let cursor = tree.find(over).and_then(|node| node.cursor);
+        Some(cursor.unwrap_or(Cursor::Default))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test::{click, frames, key, move_to, press, release};
+    use super::super::*;
+    use crate::input::{Button, Event, Key, KeyEvent, Mods};
+
+    const WINDOW: Size = Size {
+        width: 400,
+        height: 300,
+    };
+
+    /// A clickable box with this text, 100 by 20 pixels.
+    fn button<'a>(ui: &Ui, text: &'a str) -> Spec<'a> {
+        Spec {
+            id: ui.id(text),
+            text,
+            width: Length::Px(100),
+            height: Length::Px(20),
+            click: true,
+            ..Spec::default()
+        }
+    }
+
+    fn focusable<'a>(ui: &Ui, text: &'a str) -> Spec<'a> {
+        Spec {
+            focus: true,
+            ..button(ui, text)
+        }
+    }
+
+    #[test]
+    fn a_press_and_release_on_a_box_is_a_click() {
+        let frames = frames(
+            WINDOW,
+            vec![(0, vec![]), (10, click((50.0, 10.0), 10))],
+            |ui| {
+                ui.leaf(button(ui, "ok"));
+            },
+        );
+        let signal = frames[1].signal_of("ok");
+        assert!(signal.clicked && signal.pressed && signal.hovered);
+        assert!(!signal.held);
+        assert_eq!(signal.at, Some((50.0, 10.0)));
+        assert!(!frames[0].signal_of("ok").clicked);
+    }
+
+    #[test]
+    fn a_press_that_leaves_the_box_and_returns_is_still_held_and_clicks() {
+        let steps = vec![
+            (0, vec![]),
+            (10, vec![press((50.0, 10.0), 10)]),
+            (20, vec![move_to((300.0, 200.0))]),
+            (30, vec![move_to((60.0, 12.0))]),
+            (40, vec![release((60.0, 12.0), 40)]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(button(ui, "ok"));
+        });
+        let away = frames[2].signal_of("ok");
+        assert!(away.held && !away.hovered && !away.clicked);
+        assert_eq!(away.at, Some((300.0, 200.0)));
+        let back = frames[3].signal_of("ok");
+        assert!(back.held && back.hovered);
+        assert!(frames[4].signal_of("ok").clicked);
+    }
+
+    #[test]
+    fn a_release_off_the_box_is_not_a_click() {
+        let steps = vec![
+            (0, vec![]),
+            (10, vec![press((50.0, 10.0), 10)]),
+            (20, vec![release((300.0, 200.0), 20)]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(button(ui, "ok"));
+        });
+        assert!(!frames[2].signal_of("ok").clicked);
+        assert!(!frames[2].signal_of("ok").held);
+    }
+
+    #[test]
+    fn a_drag_past_the_box_edge_keeps_reporting_travel_to_the_held_box() {
+        let steps = vec![
+            (0, vec![]),
+            (10, vec![press((50.0, 10.0), 10)]),
+            (20, vec![move_to((150.0, 10.0)), move_to((250.0, 60.0))]),
+            (30, vec![move_to((250.0, 70.0))]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(button(ui, "ok"));
+            ui.leaf(button(ui, "other"));
+        });
+        let dragged: Vec<(f64, f64)> = (frames.iter())
+            .map(|frame| frame.signal_of("ok").dragged)
+            .collect();
+        assert_eq!(
+            dragged,
+            [(0.0, 0.0), (0.0, 0.0), (200.0, 50.0), (0.0, 10.0)]
+        );
+        assert!(frames[3].signal_of("ok").held);
+        assert!(!frames[2].signal_of("other").hovered);
+    }
+
+    #[test]
+    fn two_clicks_close_in_time_and_place_are_a_double_click() {
+        let mut quick = click((50.0, 10.0), 100);
+        quick.extend(click((52.0, 12.0), 450));
+        let mut slow = click((50.0, 10.0), 1000);
+        slow.extend(click((50.0, 10.0), 1500));
+        let mut far = click((10.0, 10.0), 2000);
+        far.extend(click((90.0, 10.0), 2100));
+        let steps = vec![(0, vec![]), (1, quick), (2, slow), (3, far)];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(button(ui, "ok"));
+        });
+        assert!(frames[1].signal_of("ok").double_clicked);
+        assert!(!frames[2].signal_of("ok").double_clicked);
+        assert!(!frames[3].signal_of("ok").double_clicked);
+    }
+
+    #[test]
+    fn a_box_hidden_under_a_later_box_gets_no_click() {
+        let frames = frames(
+            WINDOW,
+            vec![(0, vec![]), (10, click((20.0, 10.0), 10))],
+            |ui| {
+                ui.leaf(button(ui, "under"));
+                ui.leaf(Spec {
+                    float: Some(Point { x: 0, y: 0 }),
+                    ..button(ui, "over")
+                });
+            },
+        );
+        assert!(frames[1].signal_of("over").clicked);
+        assert!(!frames[1].signal_of("under").clicked);
+        assert!(!frames[1].signal_of("under").hovered);
+    }
+
+    #[test]
+    fn a_box_cut_off_by_a_clipping_parent_is_not_hit_where_it_is_cut() {
+        let steps = vec![
+            (0, vec![]),
+            (10, click((80.0, 10.0), 10)),
+            (20, click((20.0, 10.0), 20)),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(Spec {
+                width: Length::Px(200),
+                ..button(ui, "behind")
+            });
+            let clip = Spec {
+                width: Length::Px(50),
+                height: Length::Px(20),
+                clip: true,
+                float: Some(Point { x: 0, y: 0 }),
+                ..Spec::default()
+            };
+            ui.group(clip, |ui| {
+                ui.leaf(button(ui, "cut"));
+            });
+        });
+        assert!(!frames[1].signal_of("cut").clicked);
+        assert!(frames[1].signal_of("behind").clicked);
+        assert!(frames[2].signal_of("cut").clicked);
+        assert!(!frames[2].signal_of("behind").clicked);
+    }
+
+    #[test]
+    fn a_box_on_a_higher_layer_is_hit_before_one_drawn_later_below_it() {
+        let frames = frames(
+            WINDOW,
+            vec![(0, vec![]), (10, click((20.0, 10.0), 10))],
+            |ui| {
+                ui.layer(Layer::Popup, |ui| {
+                    ui.leaf(Spec {
+                        float: Some(Point { x: 0, y: 0 }),
+                        ..button(ui, "popup")
+                    });
+                });
+                ui.leaf(button(ui, "window"));
+            },
+        );
+        assert!(frames[1].signal_of("popup").clicked);
+        assert!(!frames[1].signal_of("window").clicked);
+    }
+
+    #[test]
+    fn a_popup_panel_without_click_stops_a_click_from_reaching_the_window_under_it() {
+        let frames = frames(
+            WINDOW,
+            vec![(0, vec![]), (10, click((20.0, 10.0), 10))],
+            |ui| {
+                ui.leaf(button(ui, "window"));
+                ui.layer(Layer::Popup, |ui| {
+                    ui.leaf(Spec {
+                        text: "panel",
+                        float: Some(Point { x: 0, y: 0 }),
+                        width: Length::Px(200),
+                        height: Length::Px(100),
+                        ..Spec::default()
+                    });
+                });
+            },
+        );
+        let window = frames[1].signal_of("window");
+        assert!(!window.clicked && !window.hovered);
+    }
+
+    #[test]
+    fn right_and_middle_clicks_are_reported_apart_from_left_clicks() {
+        let at = (50.0, 10.0);
+        let steps = vec![
+            (0, vec![]),
+            (
+                10,
+                vec![
+                    Event::PointerButton {
+                        button: Button::Right,
+                        pressed: true,
+                        at,
+                        time_ms: 10,
+                    },
+                    Event::PointerButton {
+                        button: Button::Right,
+                        pressed: false,
+                        at,
+                        time_ms: 11,
+                    },
+                ],
+            ),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(button(ui, "ok"));
+        });
+        let signal = frames[1].signal_of("ok");
+        assert!(signal.right_clicked && !signal.clicked && !signal.middle_clicked);
+    }
+
+    #[test]
+    fn tab_and_shift_tab_move_focus_through_focus_boxes_in_build_order() {
+        let shift_tab = Event::Key(KeyEvent {
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+            ..key(Key::Tab)
+        });
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![Event::Key(key(Key::Tab))]),
+            (2, vec![Event::Key(key(Key::Tab))]),
+            (3, vec![Event::Key(key(Key::Tab))]),
+            (4, vec![Event::Key(key(Key::Tab))]),
+            (5, vec![shift_tab]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(focusable(ui, "a"));
+            ui.leaf(button(ui, "not focusable"));
+            ui.group(Spec::default(), |ui| {
+                ui.leaf(focusable(ui, "b"));
+            });
+            ui.leaf(focusable(ui, "c"));
+        });
+        let focused: Vec<&str> = (frames.iter())
+            .map(|frame| {
+                ["a", "b", "c"]
+                    .into_iter()
+                    .find(|text| frame.signal_of(text).focused)
+                    .unwrap_or("")
+            })
+            .collect();
+        assert_eq!(focused, ["", "a", "b", "c", "a", "c"]);
+    }
+
+    #[test]
+    fn a_press_on_a_focus_box_focuses_it_and_its_keys_go_to_it_alone() {
+        let steps = vec![
+            (0, vec![]),
+            (10, click((50.0, 30.0), 10)),
+            (20, vec![Event::Key(key(Key::Down))]),
+        ];
+        let mut taken = Vec::new();
+        frames(WINDOW, steps, |ui| {
+            let first = ui.leaf(focusable(ui, "first"));
+            let second = ui.leaf(focusable(ui, "second"));
+            taken.push((ui.take_keys(first.id).len(), ui.take_keys(second.id).len()));
+        });
+        assert!(taken.contains(&(0, 1)));
+        assert!(taken.iter().all(|&(first, _)| first == 0));
+    }
+
+    #[test]
+    fn a_typing_press_goes_to_take_text_only_for_a_box_that_types() {
+        let typed = |character: char| {
+            Event::Key(KeyEvent {
+                text: Some(character.to_string()),
+                ..key(Key::Char(character))
+            })
+        };
+        let ctrl_a = Event::Key(KeyEvent {
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+            ..key(Key::Char('a'))
+        });
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![Event::Key(key(Key::Tab))]),
+            (
+                2,
+                vec![typed('h'), typed('i'), ctrl_a, Event::Text("!".into())],
+            ),
+            (3, vec![Event::Key(key(Key::Tab))]),
+            (4, vec![typed('h')]),
+        ];
+        let mut seen = Vec::new();
+        frames(WINDOW, steps, |ui| {
+            let field = ui.leaf(Spec {
+                types: true,
+                ..focusable(ui, "field")
+            });
+            let list = ui.leaf(focusable(ui, "list"));
+            for id in [field.id, list.id] {
+                let keys = ui.take_keys(id);
+                let text = ui.take_text(id);
+                if !keys.is_empty() || !text.is_empty() {
+                    seen.push((keys.len(), text));
+                }
+            }
+        });
+        assert_eq!(seen, [(1, "hi!".to_string()), (1, String::new())]);
+    }
+
+    #[test]
+    fn enter_or_space_activates_the_focused_box() {
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![Event::Key(key(Key::Tab))]),
+            (2, vec![Event::Key(key(Key::Space))]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(focusable(ui, "ok"));
+        });
+        assert!(!frames[1].signal_of("ok").activated);
+        assert!(frames[2].signal_of("ok").activated);
+    }
+
+    #[test]
+    fn mods_follow_the_mods_event_and_clear_when_the_window_loses_focus() {
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        let steps = vec![
+            (0, vec![Event::Mods(ctrl)]),
+            (1, vec![]),
+            (2, vec![Event::Focus(false)]),
+        ];
+        let mut mods = Vec::new();
+        frames(WINDOW, steps, |ui| mods.push(ui.mods()));
+        assert_eq!(mods, [ctrl, ctrl, ctrl, Mods::default(), Mods::default()]);
+    }
+
+    #[test]
+    fn composing_text_is_shown_to_the_focused_box_until_it_ends() {
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![Event::Key(key(Key::Tab))]),
+            (2, vec![Event::Composing("に".into())]),
+            (3, vec![Event::Composing(String::new())]),
+        ];
+        let mut composing = Vec::new();
+        frames(WINDOW, steps, |ui| {
+            let field = ui.leaf(focusable(ui, "field"));
+            composing.push(ui.composing(field.id).map(str::to_string));
+        });
+        let last_of_each: Vec<Option<String>> = vec![
+            composing[0].clone(),
+            composing[2].clone(),
+            composing[4].clone(),
+            composing[6].clone(),
+        ];
+        assert_eq!(last_of_each, [None, None, Some("に".to_string()), None]);
+    }
+
+    #[test]
+    fn a_modal_layer_blocks_the_window_and_keeps_tab_inside() {
+        let steps = vec![
+            (0, vec![]),
+            (10, click((50.0, 10.0), 10)),
+            (20, vec![Event::Key(key(Key::Tab))]),
+            (30, vec![Event::Key(key(Key::Tab))]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(focusable(ui, "behind"));
+            ui.layer(Layer::Modal, |ui| {
+                ui.leaf(Spec {
+                    float: Some(Point { x: 200, y: 200 }),
+                    ..focusable(ui, "dialog")
+                });
+            });
+        });
+        let behind = frames[1].signal_of("behind");
+        assert!(!behind.clicked && !behind.hovered && !behind.focused);
+        assert!(frames[2].signal_of("dialog").focused);
+        assert!(frames[3].signal_of("dialog").focused);
+        assert!(!frames[3].signal_of("behind").focused);
+    }
+
+    #[test]
+    fn the_wheel_reaches_a_scroll_box_under_a_clickable_child() {
+        let wheel = Event::Scroll {
+            at: (50.0, 10.0),
+            rows: 1.0,
+            columns: 0.0,
+        };
+        let frames = frames(WINDOW, vec![(0, vec![]), (10, vec![wheel])], |ui| {
+            let id = ui.id("list");
+            let list = Spec {
+                id,
+                width: Length::Px(200),
+                height: Length::Px(100),
+                scroll: true,
+                text: "list",
+                ..Spec::default()
+            };
+            ui.group(list, |ui| {
+                ui.leaf(button(ui, "item"));
+            });
+        });
+        assert_eq!(frames[1].signal_of("list").scrolled, (0.0, 1.0));
+        assert!(frames[1].signal_of("item").hovered);
+        assert_eq!(frames[1].signal_of("item").scrolled, (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_hovered_box_sets_the_pointer_shape() {
+        let steps = vec![
+            (0, vec![]),
+            (10, vec![move_to((50.0, 10.0))]),
+            (20, vec![move_to((50.0, 200.0))]),
+            (30, vec![Event::PointerLeft]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.leaf(Spec {
+                cursor: Some(Cursor::Text),
+                ..button(ui, "field")
+            });
+        });
+        let cursors: Vec<Option<Cursor>> =
+            frames.iter().map(|frame| frame.requests.cursor).collect();
+        assert_eq!(
+            cursors,
+            [None, Some(Cursor::Text), Some(Cursor::Default), None]
+        );
+    }
+}
