@@ -13,8 +13,23 @@ session start. Design, plans and decisions go to foam, never to this file.
 ## rules
 
 **Wayland only.** una runs on Wayland and nowhere else. It uses Wayland
-directly, with no layer for other platforms. Whether to also assume
-Hyprland is undecided until it has been analysed.
+directly, with no layer for other platforms. It assumes no particular
+compositor.
+
+**No X11.** una never supports X11.
+
+**One Wayland module.** Only the `wayland` module names a Wayland type,
+and no public type of una carries one. Another platform would be another
+module. Nobody writes a platform abstraction before a second platform is
+being built.
+
+**Apps fit una.** una is designed the best way we can find, and each app
+is then reshaped to fit it. How little an app would have to change is
+never a reason for a design choice.
+
+**Text.** una rasterizes text at its physical pixel size and draws each
+texture at that size, on whole pixels. Text is never scaled. Anything drawn
+scaled, such as a drag ghost, leaves its text out.
 
 ## conventions
 
