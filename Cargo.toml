@@ -9,7 +9,16 @@ description = "A UI kit for Wayland apps: one window, panes on a monospace grid,
 exclude = ["CLAUDE.md"]
 
 [dependencies]
+calloop = "0.14.5"
 fontdb = "0.24.0"
+glow = "0.18.0"
+khronos-egl = { version = "6.0.0", features = ["static"] }
+rustix = "1.1.6"
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
 swash = "0.2.10"
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
 unicode-width = "0.2.3"
+wayland-client = "0.31.15"
+wayland-cursor = "0.31.14"
+wayland-egl = "0.32.11"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }

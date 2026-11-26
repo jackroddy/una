@@ -11,6 +11,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 ### Added
 
+- `App`, which opens one Wayland window and runs its frames, drawing only when asked and when the compositor is ready. `Waker` asks for a frame from any thread.
 - `PaneTree`, a tree of panes split on a grid of cells, with tabs, zoom, resizing and dropping one pane beside another.
 - `Scene`, the shapes one frame draws, in pixels.
 - The grid types `CellRect`, `Rect`, `Point` and `Size`.
