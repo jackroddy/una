@@ -79,11 +79,12 @@ pub struct Font {
 }
 
 impl Font {
-    pub fn load(family: &str, px: f32) -> Font {
+    /// `family` at `px` pixels, or `None` when no monospace font is installed.
+    pub fn load(family: &str, px: f32) -> Option<Font> {
         let mut database = fontdb::Database::new();
         database.load_system_fonts();
-        let [regular, bold] = font_files(&database, family);
-        Font::new(regular, bold, px)
+        let [regular, bold] = font_files(&database, family)?;
+        Some(Font::new(regular, bold, px))
     }
 
     fn new(regular: (Rc<[u8]>, usize), bold: (Rc<[u8]>, usize), px: f32) -> Font {
@@ -107,23 +108,25 @@ impl Font {
     }
 }
 
-/// The bytes of the font files holding the regular and bold faces, and
-/// the index of each face in its file.
-fn font_files(db: &fontdb::Database, family: &str) -> [(Rc<[u8]>, usize); 2] {
-    [fontdb::Weight::NORMAL, fontdb::Weight::BOLD].map(|weight| {
+/// The bytes of the font files holding the regular and bold faces of
+/// `family`, or of the first monospace font when `family` is not
+/// installed, and the index of each face in its file. `None` when no
+/// monospace font is installed as a file.
+fn font_files(db: &fontdb::Database, family: &str) -> Option<[(Rc<[u8]>, usize); 2]> {
+    let [regular, bold] = [fontdb::Weight::NORMAL, fontdb::Weight::BOLD].map(|weight| {
         let query = fontdb::Query {
             families: &[fontdb::Family::Name(family), fontdb::Family::Monospace],
             weight,
             ..Default::default()
         };
-        let id = db.query(&query).expect("no monospace font installed");
-        let face = db.face(id).unwrap();
+        let face = db.face(db.query(&query)?)?;
         let data = match &face.source {
-            fontdb::Source::File(path) => std::fs::read(path).unwrap(),
-            _ => panic!("font {family} is not a file on disk"),
+            fontdb::Source::File(path) => std::fs::read(path).ok()?,
+            _ => return None,
         };
-        (data.into(), face.index as usize)
-    })
+        Some((Rc::from(data), face.index as usize))
+    });
+    Some([regular?, bold?])
 }
 
 /// The chrome and menu fonts, each at one size in pixels, the fonts
@@ -156,20 +159,20 @@ pub struct Glyph {
 
 impl Fonts {
     /// `family` at `chrome_px` and `menu_px` pixels, or the first monospace
-    /// font installed when `family` is not.
-    pub fn load(family: &str, chrome_px: f32, menu_px: f32) -> Fonts {
+    /// font installed when `family` is not. `None` when there is none.
+    pub fn load(family: &str, chrome_px: f32, menu_px: f32) -> Option<Fonts> {
         let mut database = fontdb::Database::new();
         database.load_system_fonts();
-        let [regular, bold] = font_files(&database, family);
+        let [regular, bold] = font_files(&database, family)?;
         let font = |px: f32| Font::new(regular.clone(), bold.clone(), px);
-        Fonts {
+        Some(Fonts {
             chrome: font(chrome_px),
             menu: font(menu_px),
             context: ScaleContext::new(),
             database,
             fallbacks: Vec::new(),
             fallback_for: HashMap::new(),
-        }
+        })
     }
 
     /// The font `face` is drawn in.
@@ -350,7 +353,7 @@ mod tests {
 
     #[test]
     fn a_main_font_glyph_lies_inside_its_cell_give_or_take_a_pixel() {
-        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 20.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 20.0).unwrap();
         for face in [Face::Chrome, Face::ChromeBold, Face::Menu] {
             let font = if face == Face::Menu {
                 &fonts.menu
@@ -377,7 +380,7 @@ mod tests {
 
     #[test]
     fn a_character_the_main_font_lacks_comes_from_another_font_and_fits_its_cells() {
-        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0).unwrap();
         assert_eq!(fonts.chrome.regular.as_ref().charmap().map('日'), 0);
         let glyph = fonts.glyph(Face::Chrome, '日').unwrap();
         assert!(glyph.coverage.iter().any(|&value| value > 0));
@@ -390,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_character_no_font_draws_is_the_main_fonts_missing_glyph_box() {
-        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0).unwrap();
         let glyph = fonts.glyph(Face::Chrome, '\u{10fffd}').unwrap();
         assert!(glyph.coverage.iter().any(|&value| value > 0));
         assert_eq!(fonts.fallback_for.get(&'\u{10fffd}'), Some(&None));
@@ -398,7 +401,7 @@ mod tests {
 
     #[test]
     fn a_space_has_no_ink() {
-        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0).unwrap();
         let ink = fonts
             .glyph(Face::Chrome, ' ')
             .map_or(0, |glyph| glyph.coverage.len());
@@ -407,7 +410,7 @@ mod tests {
 
     #[test]
     fn a_bold_glyph_has_more_ink_than_a_regular_one() {
-        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 14.0, 14.0).unwrap();
         let ink = |glyph: Glyph| {
             glyph
                 .coverage
@@ -422,7 +425,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_drawn_no_taller_than_the_shared_icon_height_and_inside_its_cell() {
-        let mut fonts = Fonts::load(DEFAULT_FONT, 28.0, 28.0);
+        let mut fonts = Fonts::load(DEFAULT_FONT, 28.0, 28.0).unwrap();
         let most = (28.0 * ICON_HEIGHT).round() as u32 + 1;
         for icon in [
             '\u{f0403}',

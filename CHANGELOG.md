@@ -11,7 +11,8 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 ### Added
 
-- `App`, which opens one Wayland window and runs its frames, drawing only when asked and when the compositor is ready. `Waker` asks for a frame from any thread.
+- `App`, which opens one Wayland window, loads the settings, theme and fonts, and runs the app's closure on a `Ui` each frame. It draws only when asked and when the compositor is ready, and follows changes to the theme and settings files. `Waker` asks for a frame from any thread.
+- `examples/hello.rs`, the smallest una app.
 - `PaneTree`, a tree of panes split on a grid of cells, with tabs, zoom, resizing and dropping one pane beside another.
 - `Scene`, the shapes one frame draws, in pixels: rectangles, rounded rectangles, text, images, holes and nested clips.
 - `Painter`, which draws a `Scene` with OpenGL ES 3, keeping glyphs in an atlas and drawing them unscaled on whole pixels.

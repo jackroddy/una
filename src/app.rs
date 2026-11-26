@@ -1,10 +1,19 @@
 use std::fmt;
+use std::time::{Duration, Instant};
 
 use calloop::EventLoop;
 use calloop::ping::{Ping, make_ping};
 
-use crate::theme::Palette;
+use crate::grid::{Rect, Size};
+use crate::paint::Painter;
+use crate::scene::{Scene, Shape};
+use crate::text::{Font, Fonts};
+use crate::theme::{Settings, Theme};
+use crate::ui::{FrameInput, Metrics, Ui};
 use crate::wayland::Window;
+
+/// How often the theme and settings files are checked for a change.
+const REFRESH_MS: u64 = 1000;
 
 /// Why una could not open its window.
 #[derive(Debug)]
@@ -17,6 +26,9 @@ pub enum Error {
 
     /// EGL or OpenGL ES could not be set up.
     Egl(String),
+
+    /// No monospace font is installed.
+    NoFont,
 }
 
 impl fmt::Display for Error {
@@ -25,6 +37,7 @@ impl fmt::Display for Error {
             Error::Connect(error) => write!(f, "cannot connect to the Wayland compositor: {error}"),
             Error::Missing(global) => write!(f, "the compositor does not offer {global}"),
             Error::Egl(error) => write!(f, "cannot set up OpenGL ES: {error}"),
+            Error::NoFont => write!(f, "no monospace font is installed"),
         }
     }
 }
@@ -39,10 +52,20 @@ pub struct App {
     window: Window,
     event_loop: EventLoop<'static, Window>,
     ping: Ping,
+    settings: Settings,
+    theme: Theme,
+    fonts: Fonts,
+
+    /// The scale `fonts` were loaded at, in 120ths, or `None` when the
+    /// settings changed since.
+    fonts_scale: Option<u32>,
+    ui: Ui,
+    start: Instant,
 }
 
 impl App {
-    /// Connects to the compositor and opens one window.
+    /// Connects to the compositor, opens one window, and loads the
+    /// settings, the theme and the fonts.
     pub fn new(app_id: &str) -> Result<App, Error> {
         let event_loop = EventLoop::try_new().map_err(|error| Error::Connect(error.to_string()))?;
         let window = Window::open(app_id, &event_loop)?;
@@ -50,10 +73,22 @@ impl App {
         (event_loop.handle())
             .insert_source(source, |_, _, window: &mut Window| window.request_frame())
             .map_err(|error| Error::Connect(error.error.to_string()))?;
+        let settings = Settings::load();
+        let theme = Theme::load();
+        let scale = window.scale();
+        let fonts = load_fonts(&settings, scale).ok_or(Error::NoFont)?;
+        let mut ui = Ui::new();
+        ui.set_palette(theme.palette.clone());
         Ok(App {
             window,
             event_loop,
             ping,
+            settings,
+            theme,
+            fonts,
+            fonts_scale: Some(scale),
+            ui,
+            start: Instant::now(),
         })
     }
 
@@ -66,44 +101,120 @@ impl App {
         Waker(self.ping.clone())
     }
 
-    /// Runs until the app closes the window.
+    /// Runs `frame` to build each frame, until the window closes.
     ///
     /// # Panics
     ///
     /// When the connection to the compositor fails, or EGL fails to draw.
-    pub fn run(mut self, mut frame: impl FnMut()) {
-        let background = Palette::default().background;
+    pub fn run(mut self, mut frame: impl FnMut(&mut Ui)) {
+        let mut painter: Option<Painter> = None;
+        let mut wake_at: Option<u64> = None;
+        let mut next_refresh = REFRESH_MS;
         loop {
-            if let Err(error) = self.event_loop.dispatch(None, &mut self.window) {
+            let now = self.now_ms();
+            let next = wake_at.map_or(next_refresh, |at| at.min(next_refresh));
+            let timeout = Duration::from_millis(next.saturating_sub(now));
+            if let Err(error) = self.event_loop.dispatch(Some(timeout), &mut self.window) {
                 panic!("una lost the Wayland connection: {error}");
             }
-            if self.window.closed {
-                return;
+            let now = self.now_ms();
+            if now >= next_refresh {
+                next_refresh = now + REFRESH_MS;
+                self.refresh();
+            }
+            if wake_at.is_some_and(|at| now >= at) {
+                wake_at = None;
+                self.window.request_frame();
             }
             if !self.window.frame_due() {
                 continue;
             }
-            let (width, height) = self
-                .window
-                .begin_frame()
-                .unwrap_or_else(|error| panic!("{error}"));
-            frame();
-            let gl = self.window.gl();
 
-            // SAFETY: begin_frame made the context current, and these
-            // calls take no pointers
-            unsafe {
-                use glow::HasContext;
-                gl.viewport(0, 0, width, height);
-                let [red, green, blue, alpha] = background;
-                gl.clear_color(red, green, blue, alpha);
-                gl.clear(glow::COLOR_BUFFER_BIT);
+            let (width, height) =
+                (self.window.begin_frame()).unwrap_or_else(|error| panic!("{error}"));
+            let size = Size { width, height };
+            let painter = painter.get_or_insert_with(|| Painter::new(self.window.take_gl()));
+            if self.fonts_scale != Some(self.window.scale()) {
+                self.reload_fonts(painter);
             }
-            self.window
-                .finish_frame()
-                .unwrap_or_else(|error| panic!("{error}"));
+            let input = FrameInput {
+                window: size,
+                metrics: metrics(&self.fonts),
+                now_ms: now,
+                events: self.window.take_events(),
+            };
+            let scene = self.ui.frame(input, &mut frame);
+            painter.paint(&scene, size, &mut self.fonts);
+
+            let requests = self.ui.take_requests();
+            if let Some(title) = &requests.title {
+                self.window.set_title(title);
+            }
+            if requests.again {
+                self.window.request_frame();
+            }
+            if let Some(at) = requests.wake_at {
+                wake_at = Some(wake_at.map_or(at, |earlier| earlier.min(at)));
+            }
+            self.window.set_opaque_region(holes(&scene));
+            (self.window.finish_frame()).unwrap_or_else(|error| panic!("{error}"));
+            if requests.close {
+                return;
+            }
         }
     }
+
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    /// Reads the theme and settings files again, and asks for a frame
+    /// when either changed.
+    fn refresh(&mut self) {
+        if self.theme.refresh() {
+            self.ui.set_palette(self.theme.palette.clone());
+            self.window.request_frame();
+        }
+        if self.settings.refresh() {
+            self.fonts_scale = None;
+            self.window.request_frame();
+        }
+    }
+
+    /// Loads the fonts at the window's scale and empties the glyph atlas,
+    /// keeping the old fonts when the new ones cannot be loaded.
+    fn reload_fonts(&mut self, painter: &mut Painter) {
+        let scale = self.window.scale();
+        if let Some(fonts) = load_fonts(&self.settings, scale) {
+            self.fonts = fonts;
+            painter.reset_glyphs();
+        }
+        self.fonts_scale = Some(scale);
+    }
+}
+
+/// The settings' font at the settings' sizes, times `scale` 120ths.
+fn load_fonts(settings: &Settings, scale: u32) -> Option<Fonts> {
+    let px = |size: f32| size * scale as f32 / 120.0;
+    Fonts::load(&settings.font, px(settings.size), px(settings.large_size))
+}
+
+fn metrics(fonts: &Fonts) -> Metrics {
+    let cell = |font: &Font| Size {
+        width: font.cell_width as i32,
+        height: font.cell_height as i32,
+    };
+    Metrics {
+        cell: cell(&fonts.chrome),
+        large_cell: cell(&fonts.menu),
+    }
+}
+
+fn holes(scene: &Scene) -> impl Iterator<Item = Rect> + '_ {
+    scene.shapes.iter().filter_map(|shape| match shape {
+        &Shape::Hole { rect } => Some(rect),
+        _ => None,
+    })
 }
 
 /// A handle that asks the app's loop for a frame, from any thread.

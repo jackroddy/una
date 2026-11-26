@@ -1,6 +1,8 @@
 use calloop::EventLoop;
 use khronos_egl as egl;
-use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
+use smithay_client_toolkit::compositor::{
+    CompositorHandler, CompositorState, FrameCallbackData, Region,
+};
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
@@ -24,6 +26,8 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use crate::app::Error;
+use crate::grid::Rect;
+use crate::input::Event;
 
 /// The logical size a window has until the compositor gives it one.
 const FIRST_SIZE: (u32, u32) = (800, 500);
@@ -39,7 +43,7 @@ pub(crate) struct Window {
     registry: RegistryState,
     outputs: OutputState,
     queue: QueueHandle<Window>,
-    _compositor: CompositorState,
+    compositor: CompositorState,
     _shell: XdgShell,
     window: XdgWindow,
 
@@ -60,7 +64,9 @@ pub(crate) struct Window {
 
     /// Whether the last frame's callback is still out.
     waiting: bool,
-    pub(crate) closed: bool,
+
+    /// The events not yet taken by a frame.
+    events: Vec<Event>,
 }
 
 impl Window {
@@ -103,7 +109,7 @@ impl Window {
             registry: RegistryState::new(&globals),
             outputs: OutputState::new(&globals, &queue),
             queue,
-            _compositor: compositor,
+            compositor,
             _shell: shell,
             window,
             viewport,
@@ -113,7 +119,7 @@ impl Window {
             configured: false,
             wanted: false,
             waiting: false,
-            closed: false,
+            events: Vec::new(),
         })
     }
 
@@ -155,9 +161,7 @@ impl Window {
         Ok(buffer)
     }
 
-    // TODO: una-51b6a4 calls scale and take_gl from the app loop
     /// The scale in 120ths.
-    #[allow(dead_code)]
     pub(crate) fn scale(&self) -> u32 {
         self.scale
     }
@@ -167,18 +171,41 @@ impl Window {
     /// # Panics
     ///
     /// Before the first `begin_frame`, or on a second call.
-    #[allow(dead_code)]
     pub(crate) fn take_gl(&mut self) -> glow::Context {
         self.gl.glow.take().expect("a frame has begun")
     }
 
-    /// The GL functions.
-    ///
-    /// # Panics
-    ///
-    /// Before the first `begin_frame`.
-    pub(crate) fn gl(&self) -> &glow::Context {
-        self.gl.glow.as_ref().expect("a frame has begun")
+    /// The events queued since the last call.
+    pub(crate) fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Marks the window opaque except over `holes`, which are in pixels.
+    pub(crate) fn set_opaque_region(&self, holes: impl Iterator<Item = Rect>) {
+        let Ok(region) = Region::new(&self.compositor) else {
+            return;
+        };
+        let (width, height) = self.size;
+        region.add(0, 0, width as i32, height as i32);
+        for hole in holes {
+            // grown outward to whole logical units, so the region never
+            // covers a clear pixel
+            let left = (hole.x as i64 * ONE as i64).div_euclid(self.scale as i64);
+            let top = (hole.y as i64 * ONE as i64).div_euclid(self.scale as i64);
+            let right = (hole.right() as i64 * ONE as i64 + self.scale as i64 - 1)
+                .div_euclid(self.scale as i64);
+            let bottom = (hole.bottom() as i64 * ONE as i64 + self.scale as i64 - 1)
+                .div_euclid(self.scale as i64);
+            region.subtract(
+                left as i32,
+                top as i32,
+                (right - left) as i32,
+                (bottom - top) as i32,
+            );
+        }
+        self.window
+            .wl_surface()
+            .set_opaque_region(Some(region.wl_region()));
     }
 
     /// Swaps the buffer, which commits the surface.
@@ -384,7 +411,8 @@ impl CompositorHandler for Window {
 
 impl WindowHandler for Window {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &XdgWindow) {
-        self.closed = true;
+        self.events.push(Event::CloseRequested);
+        self.wanted = true;
     }
 
     fn configure(
