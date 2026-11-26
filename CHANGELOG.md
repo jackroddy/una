@@ -16,7 +16,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - The grid types `CellRect`, `Rect`, `Point` and `Size`.
 - `Fonts`, which loads a monospace font and rasterizes one glyph at a time as a coverage mask. A character the font lacks is drawn from another installed font.
 - `columns`, the number of cells a string takes, with wide characters taking two.
-- `Palette`, the colours of an Omarchy theme.
+- `Palette`, the colours of an Omarchy theme, and `Theme`, which reads the current Omarchy theme and reads it again when the file changes.
 
 ## [0.1.0] - 2026-11-26
 

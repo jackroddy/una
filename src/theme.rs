@@ -1,10 +1,9 @@
-use std::sync::OnceLock;
+use std::path::PathBuf;
+use std::time::SystemTime;
 
 pub type Rgba = [f32; 4];
 
 pub const SHADOW: Rgba = [0.0, 0.0, 0.0, 0.4];
-
-static PALETTE: OnceLock<Palette> = OnceLock::new();
 
 /// The colours chrome is drawn in: an Omarchy theme's keys, under its
 /// names, and shades blended from them.
@@ -87,20 +86,67 @@ impl Palette {
     }
 }
 
-/// The palette set at start, or the fixed one when none was set.
-pub fn get() -> &'static Palette {
-    PALETTE.get_or_init(|| Palette::from_theme(""))
+impl Default for Palette {
+    fn default() -> Palette {
+        Palette::from_theme("")
+    }
 }
 
-/// Set the palette that `get` returns.
-///
-/// # Panics
-///
-/// When a palette was already set or read.
-pub fn set(palette: Palette) {
-    PALETTE
-        .set(palette)
-        .expect("the palette is set once, before it is read");
+/// The palette in force, and the Omarchy theme file it was read from.
+pub struct Theme {
+    pub palette: Palette,
+    path: Option<PathBuf>,
+
+    /// The theme file's modification time when it was last read, or
+    /// `None` when there was no file.
+    modified: Option<SystemTime>,
+}
+
+impl Theme {
+    /// Reads the Omarchy theme, or uses the built-in colours when there is none.
+    pub fn load() -> Theme {
+        Theme::from_file(omarchy_colors())
+    }
+
+    fn from_file(path: Option<PathBuf>) -> Theme {
+        let mut theme = Theme {
+            palette: Palette::default(),
+            path,
+            modified: None,
+        };
+        theme.refresh();
+        theme
+    }
+
+    /// Reads the file again if it changed. Returns true when the palette changed.
+    pub fn refresh(&mut self) -> bool {
+        let Some(path) = &self.path else {
+            return false;
+        };
+        let modified = std::fs::metadata(path)
+            .and_then(|file| file.modified())
+            .ok();
+        if modified == self.modified {
+            return false;
+        }
+        self.modified = modified;
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let palette = Palette::from_theme(&text);
+        if palette == self.palette {
+            return false;
+        }
+        self.palette = palette;
+        true
+    }
+}
+
+/// The path of the current Omarchy theme's `colors.toml`.
+fn omarchy_colors() -> Option<PathBuf> {
+    let state = match std::env::var_os("XDG_STATE_HOME").map(PathBuf::from) {
+        Some(state) if state.is_absolute() => state,
+        _ => PathBuf::from(std::env::var_os("HOME")?).join(".local/state"),
+    };
+    Some(state.join("omarchy/current/theme/colors.toml"))
 }
 
 /// The colour `t` of the way from `from` to `to`, for `t` from 0 to 1.
@@ -151,5 +197,51 @@ mod tests {
     #[test]
     fn text_that_is_not_toml_gives_the_fixed_palette() {
         assert_eq!(Palette::from_theme("red = "), Palette::from_theme(""));
+    }
+
+    fn scratch_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("una-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    fn write(path: &PathBuf, text: &str, seconds: u64) {
+        std::fs::write(path, text).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        file.set_modified(time).unwrap();
+    }
+
+    #[test]
+    fn a_theme_with_no_file_has_the_built_in_palette_and_never_changes() {
+        let mut theme = Theme::from_file(Some(scratch_file("missing.toml")));
+        assert_eq!(theme.palette, Palette::default());
+        assert!(!theme.refresh());
+        let mut theme = Theme::from_file(None);
+        assert!(!theme.refresh());
+    }
+
+    #[test]
+    fn a_theme_reads_its_file_at_start() {
+        let path = scratch_file("start.toml");
+        write(&path, "red = \"#FF0000\"\n", 1_000);
+        let theme = Theme::from_file(Some(path));
+        assert_eq!(theme.palette.red, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn refresh_reads_a_changed_file_and_reports_only_a_changed_palette() {
+        let path = scratch_file("changed.toml");
+        write(&path, "red = \"#FF0000\"\n", 1_000);
+        let mut theme = Theme::from_file(Some(path.clone()));
+        assert!(!theme.refresh());
+        write(&path, "red = \"#00FF00\"\n", 2_000);
+        assert!(theme.refresh());
+        assert_eq!(theme.palette.red, [0.0, 1.0, 0.0, 1.0]);
+        write(&path, "red = \"#00FF00\"\n# touched\n", 3_000);
+        assert!(!theme.refresh());
+        std::fs::remove_file(&path).unwrap();
+        assert!(theme.refresh());
+        assert_eq!(theme.palette, Palette::default());
     }
 }

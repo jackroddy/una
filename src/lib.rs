@@ -13,4 +13,4 @@ pub use grid::{CellRect, Point, Rect, Size, scaled};
 pub use panes::{Axis, Boundary, ContentId, Direction, Drop, Node, Pane, PaneTree, Side, Tab};
 pub use scene::{Face, Scene, Shape};
 pub use text::{Font, Fonts, Glyph, columns, fit, tail};
-pub use theme::{Palette, Rgba, SHADOW, get, mix, set};
+pub use theme::{Palette, Rgba, SHADOW, Theme, mix};
