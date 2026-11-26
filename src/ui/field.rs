@@ -438,7 +438,7 @@ impl Ui {
         let outer = Spec {
             id,
             width: Length::Fill(1),
-            height: Length::Px(style.px(self, style.row)),
+            height: Length::Px(style.px(self, style.row) - spare),
             pad,
             face: style.face,
             radius: style.px(self, style.row_radius),

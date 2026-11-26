@@ -236,9 +236,7 @@ impl Ui {
         let px = |length| style.px(self, length);
         let (padding, row, line) = (px(style.padding), px(style.row), self.line_of(style));
 
-        // note: the field's height is a row and its padding, as `Px` adds
-        //       the padding to the row it is given
-        let field = 2 * row - cell.height + px(style.rule_above) + line + px(style.rule_below);
+        let field = row + px(style.rule_above) + line + px(style.rule_below);
         let list = rows as i32 * row;
         let hint = px(style.rule_below) + line + px(style.hint_above);
         let keys = cell.height + 2 * px(style.key_rise) + px(style.key_drop);
@@ -522,7 +520,7 @@ mod tests {
 
         // the padding, the field and its rule, four rows, the hint's rule
         // and its key caps fill the box from a seventh of the way down
-        let height = 2 * 16 + (2 * 40 - 25 + 6 + 1 + 8) + 4 * 40 + (8 + 1 + 10) + (25 + 4 + 2);
+        let height = 2 * 16 + (40 + 6 + 1 + 8) + 4 * 40 + (8 + 1 + 10) + (25 + 4 + 2);
         assert_eq!(open.rect_of("esc").bottom() + 2 + 16, 600 / 7 + height);
     }
 
