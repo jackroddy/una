@@ -144,8 +144,9 @@ pub enum Drop {
 }
 
 pub struct Boundary {
-    path: Vec<bool>,
-    axis: Axis,
+    /// The way down the tree to the split, `true` for its second side.
+    pub(crate) path: Vec<bool>,
+    pub(crate) axis: Axis,
 }
 
 pub struct PaneTree {
@@ -350,12 +351,14 @@ impl PaneTree {
         self.arrange();
     }
 
-    pub(crate) fn boundary_at(&self, column: u32, row: u32) -> Option<Boundary> {
-        if self.zoom.is_some() {
-            return None;
+    /// Each boundary between panes with the cells a drag on it starts
+    /// from, outer splits before the splits inside them.
+    pub(crate) fn boundaries(&self) -> Vec<(Boundary, CellRect)> {
+        let mut found = Vec::new();
+        if self.zoom.is_none() {
+            find_boundaries(&self.root, self.area, &mut Vec::new(), &mut found);
         }
-        let mut path = Vec::new();
-        find_boundary(&self.root, self.area, column, row, &mut path)
+        found
     }
 
     pub(crate) fn drop_at(&self, dragged: usize, column: u32, row: u32) -> Option<Drop> {
@@ -422,11 +425,6 @@ fn tab_pills(column: u32, columns: u32, lengths: &[usize]) -> Vec<(u32, u32)> {
             pill
         })
         .collect()
-}
-
-/// The index of the pill among `pills` that holds `column`.
-pub(crate) fn tab_at(pills: &[(u32, u32)], column: u32) -> Option<usize> {
-    (pills.iter()).position(|&(start, width)| column >= start && column < start + width)
 }
 
 /// The start column and width of each of `count` tab labels sharing a row
@@ -757,13 +755,14 @@ fn first_leaf(node: &Node) -> usize {
     }
 }
 
-fn find_boundary(
+/// The cells either side of each split's edge: the last column or row of
+/// its first side and the first of its second.
+fn find_boundaries(
     node: &Node,
     area: CellRect,
-    column: u32,
-    row: u32,
     path: &mut Vec<bool>,
-) -> Option<Boundary> {
+    found: &mut Vec<(Boundary, CellRect)>,
+) {
     let Node::Split {
         axis,
         ratio,
@@ -771,42 +770,34 @@ fn find_boundary(
         second,
     } = node
     else {
-        return None;
+        return;
     };
     let (a, b) = split_area(area, *axis, *ratio);
-    let on_boundary = match axis {
-        Axis::Horizontal => {
-            let edge = b.column;
-            area.rows > 0
-                && row >= area.row
-                && row < area.row + area.rows
-                && edge >= 1
-                && (column == edge || column == edge - 1)
-        }
-        Axis::Vertical => {
-            let edge = b.row;
-            area.columns > 0
-                && column >= area.column
-                && column < area.column + area.columns
-                && edge >= 1
-                && (row == edge || row == edge - 1)
-        }
+    let cells = match axis {
+        Axis::Horizontal if b.column >= 1 => Some(CellRect {
+            column: b.column - 1,
+            columns: 2,
+            ..area
+        }),
+        Axis::Vertical if b.row >= 1 => Some(CellRect {
+            row: b.row - 1,
+            rows: 2,
+            ..area
+        }),
+        _ => None,
     };
-    if on_boundary {
-        return Some(Boundary {
+    if let Some(cells) = cells.filter(|cells| !cells.is_empty()) {
+        let boundary = Boundary {
             path: path.clone(),
             axis: *axis,
-        });
+        };
+        found.push((boundary, cells));
     }
-    path.push(false);
-    if let Some(found) = find_boundary(first, a, column, row, path) {
-        return Some(found);
+    for (side, child, area) in [(false, first, a), (true, second, b)] {
+        path.push(side);
+        find_boundaries(child, area, path, found);
+        path.pop();
     }
-    path.pop();
-    path.push(true);
-    let found = find_boundary(second, b, column, row, path);
-    path.pop();
-    found
 }
 
 /// The ratio of the split at the end of the path, and the cells it divides.
@@ -845,6 +836,12 @@ mod tests {
         columns: 100,
         rows: 40,
     };
+
+    fn boundary_at(layout: &PaneTree, column: u32, row: u32) -> Option<Boundary> {
+        (layout.boundaries().into_iter())
+            .find(|(_, cells)| cells.contains(column, row))
+            .map(|(boundary, _)| boundary)
+    }
 
     fn three_anchors() -> PaneTree {
         let mut layout = PaneTree::new(AREA, "chat".to_string());
@@ -956,14 +953,12 @@ mod tests {
     #[test]
     fn the_boundary_between_chat_and_the_right_column_can_be_dragged() {
         let mut layout: PaneTree = three_anchors();
-        let boundary = layout
-            .boundary_at(50, 10)
-            .expect("the outline cells are a boundary");
+        let boundary = boundary_at(&layout, 50, 10).expect("the outline cells are a boundary");
         assert_eq!(boundary.axis, Axis::Horizontal);
         layout.drag_boundary(&boundary, 30, 10);
         assert_eq!(layout.pane(0).unwrap().rect.columns, 30);
         assert_eq!(layout.pane(1).unwrap().rect.column, 30);
-        assert!(layout.boundary_at(25, 10).is_none());
+        assert!(boundary_at(&layout, 25, 10).is_none());
     }
 
     #[test]
@@ -1097,6 +1092,6 @@ mod tests {
     fn tabs_too_many_for_a_pill_each_share_the_strip_in_equal_cells() {
         let pills = tab_pills(1, 10, &[5, 5, 5]);
         assert_eq!(pills, [(1, 3), (4, 3), (7, 4)]);
-        assert_eq!(tab_at(&pills, 10), Some(2));
+        assert_eq!(pills[2].0 + pills[2].1, 11);
     }
 }

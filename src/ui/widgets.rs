@@ -6,10 +6,10 @@ use crate::input::Key;
 use crate::scene::Face;
 use crate::theme::Palette;
 
-const CLOSE_ICON: char = '\u{f0156}';
+pub(super) const CLOSE_ICON: char = '\u{f0156}';
 
 /// The corner radius of a tab's pill, for `scaled`.
-const PILL_RADIUS: i32 = 4;
+pub(super) const PILL_RADIUS: i32 = 4;
 
 /// The measurements and colours widgets build their boxes from. Lengths
 /// are in pixels at a cell `mockup` pixels tall, and `px` scales them.

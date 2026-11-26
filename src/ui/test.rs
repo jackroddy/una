@@ -38,6 +38,14 @@ impl Frame {
             .1
     }
 
+    /// The rectangle of every box whose text is `text`, in the order they were built.
+    pub fn rects_of(&self, text: &str) -> Vec<Rect> {
+        (self.boxes.iter())
+            .filter(|(shown, _)| shown == text)
+            .map(|(_, rect)| *rect)
+            .collect()
+    }
+
     /// The signal of the first box whose text is `text`, from the build
     /// that got the frame's events. Panics if none has it.
     pub fn signal_of(&self, text: &str) -> Signal {

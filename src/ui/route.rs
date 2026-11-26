@@ -39,6 +39,9 @@ pub(super) struct Route {
     /// The box the left button went down on, while it is down.
     pub capture: Id,
 
+    /// The box the left button went down on in this build.
+    pub pressed: Id,
+
     /// The boxes the right and middle buttons went down on.
     down: [Id; 2],
     last_click: Option<Click>,
@@ -108,6 +111,7 @@ impl Route {
     /// Routes one build's events to the boxes of `tree`, the last build.
     pub fn take(&mut self, events: &[Event], tree: &Tree) {
         self.hits.clear();
+        self.pressed = Id::NONE;
         self.keys.clear();
         self.text.clear();
         self.close = false;
@@ -163,6 +167,7 @@ impl Route {
         match (button, pressed) {
             (Button::Left, true) => {
                 self.capture = target;
+                self.pressed = target;
                 if target != Id::NONE {
                     self.hits.entry(target).or_default().pressed = true;
                     if tree.find(target).is_some_and(|node| node.focus) {
@@ -251,6 +256,11 @@ impl Route {
             (None, true) => last,
         };
         self.focus = order[next];
+    }
+
+    /// Where the pointer is in the window, while it is in the window.
+    pub fn pointer(&self) -> Option<(f64, f64)> {
+        self.pointer
     }
 
     /// Whether the pointer is over the box with this id, and no other

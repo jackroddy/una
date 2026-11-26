@@ -79,6 +79,7 @@ impl App {
         let fonts = load_fonts(&settings, scale).ok_or(Error::NoFont)?;
         let mut ui = Ui::new();
         ui.set_palette(theme.palette.clone());
+        ui.set_settings_pane_modifier(settings.pane_modifier);
         Ok(App {
             window,
             event_loop,
@@ -179,6 +180,8 @@ impl App {
             self.window.request_frame();
         }
         if self.settings.refresh() {
+            self.ui
+                .set_settings_pane_modifier(self.settings.pane_modifier);
             self.fonts_scale = None;
             self.window.request_frame();
         }

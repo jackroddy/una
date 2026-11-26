@@ -4,9 +4,6 @@ mod app;
 mod grid;
 mod input;
 mod paint;
-// TODO: una-2c64c6 builds the pane chrome on the tab and drag
-//       geometry here, which nothing calls until then
-#[allow(dead_code)]
 mod panes;
 mod scene;
 mod text;
@@ -23,6 +20,6 @@ pub use scene::{Face, Filter, ImageId, Scene, Shape};
 pub use text::{Font, Fonts, Glyph, columns, fit, tail};
 pub use theme::{Palette, Rgba, SHADOW, Settings, Theme, mix};
 pub use ui::{
-    Align, Flow, FrameInput, Id, Layer, Length, ListSignal, Look, Metrics, Requests, RowsSignal,
-    Signal, Spec, Style, TabsSignal, Ui,
+    Align, Flow, FrameInput, Id, Layer, Length, ListSignal, Look, Metrics, PanePart, PanesSignal,
+    Requests, RowsSignal, Signal, Spec, Style, TabsSignal, Ui,
 };

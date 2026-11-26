@@ -5,10 +5,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use crate::grid::{Point, Rect, Size};
-use crate::input::{Cursor, Event, KeyEvent, Mods};
+use crate::input::{Cursor, Event, KeyEvent, Modifier, Mods};
 use crate::scene::{Face, Scene};
 use crate::theme::{Palette, Rgba, mix};
 
+mod chrome;
 mod draw;
 mod layout;
 mod route;
@@ -17,6 +18,7 @@ mod scroll;
 pub(crate) mod test;
 mod widgets;
 
+pub use chrome::{PanePart, PanesSignal};
 use route::Route;
 pub use widgets::{ListSignal, Style, TabsSignal};
 
@@ -432,6 +434,12 @@ pub struct Ui {
 
     /// Widgets are built inside `Ui::disabled`.
     disabled: bool,
+
+    /// The modifier for the pane bar and for moving a pane, from the settings.
+    settings_pane_modifier: Modifier,
+
+    /// The app's own pane modifier, which overrides the settings'.
+    pane_modifier: Option<Modifier>,
 }
 
 impl Default for Ui {
@@ -469,6 +477,8 @@ impl Ui {
             asked_close: Cell::new(false),
             style: Style::small(&Palette::default()),
             disabled: false,
+            settings_pane_modifier: Modifier::Ctrl,
+            pane_modifier: None,
         }
     }
 

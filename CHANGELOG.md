@@ -39,6 +39,10 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Style`, the measurements and looks widgets are built in. `Style::small` uses the chrome face and rows 22 pixels high at an 18-pixel cell. `Style::large` uses the menu face and rows 40 pixels high at a 25-pixel cell. Both take their colours from the palette. Widgets inside `Ui::style` use the style it is given. Widgets inside `Ui::disabled` take no input and show the disabled look.
 - `Ui::list`, a list as many rows high as the app asks, which builds only the rows in view. The arrow keys, Home, End, Page Up and Page Down move the selection, Enter or a double click activates a row, and a scroll bar with a thumb to drag shows when the rows do not fit. `ListSignal` holds the row activated, and `TabsSignal` holds the tab whose close mark was clicked.
 - `examples/widgets.rs`, which shows every widget. `examples/hello.rs` is now the smallest app, built from `column`, `label` and `button`.
+- `Ui::panes`, which builds the panes of a `PaneTree` from boxes in the box it fills. Each pane has an outline, cyan on the focused pane. A pane with more than one tab has a strip of tabs. A click on a tab shows it. The app's closure builds each pane's content and the app's part of its bar. `PanePart` names the part. A press on a pane focuses it. A drag on a boundary resizes the panes on either side.
+- The pane bar. Once the pane modifier has been held for 50 milliseconds, each pane shows a bar with its name, the app's own buttons, and zoom and close buttons. `Ui::set_pane_modifier` overrides the modifier from the settings. `PanesSignal` holds the pane whose close button was clicked and whether the tree changed shape.
+- Moving a pane. A drag on a pane's name, or on the pane with the modifier held, moves it. While it moves, the pane under the pointer shows five drop zones. An edge of the area shows a strip while the pointer is on it. A box with the pane's name follows the pointer.
+- `examples/panes.rs`, three panes that can be resized, moved, zoomed and closed.
 
 ## [0.1.0] - 2026-11-26
 
