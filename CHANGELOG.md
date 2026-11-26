@@ -14,7 +14,8 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `PaneTree`, a tree of panes split on a grid of cells, with tabs, zoom, resizing and dropping one pane beside another.
 - `Scene`, the shapes one frame draws, in pixels.
 - The grid types `CellRect`, `Rect`, `Point` and `Size`.
-- `Fonts`, which loads a monospace font and rasterizes text at a size in pixels.
+- `Fonts`, which loads a monospace font and rasterizes one glyph at a time as a coverage mask. A character the font lacks is drawn from another installed font.
+- `columns`, the number of cells a string takes, with wide characters taking two.
 - `Palette`, the colours of an Omarchy theme.
 
 ## [0.1.0] - 2026-11-26

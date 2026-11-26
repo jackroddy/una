@@ -1,30 +1,49 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use swash::scale::{Render, ScaleContext, Source};
-use swash::{CacheKey, FontRef};
+use swash::{CacheKey, FontRef, GlyphId};
+use unicode_width::UnicodeWidthChar;
 
 use crate::scene::Face;
-use crate::theme::Rgba;
 
 const FONT_FAMILY: &str = "JetBrainsMono Nerd Font";
 
-/// `text` cut to `max` characters, with an ellipsis where it was cut.
+/// How many cells `text` takes.
+pub fn columns(text: &str) -> usize {
+    text.chars().map(char_columns).sum()
+}
+
+fn char_columns(character: char) -> usize {
+    character.width().unwrap_or(0)
+}
+
+/// `text` cut to `max` columns, with an ellipsis where it was cut.
 pub fn fit(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
+    if columns(text) <= max {
         return text.to_string();
     }
-    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    let kept: String = within(text.chars(), max.saturating_sub(1)).collect();
     format!("{kept}…")
 }
 
-/// `text` cut to its last `max` characters, with an ellipsis where it was cut.
+/// `text` cut to its last `max` columns, with an ellipsis where it was cut.
 pub fn tail(text: &str, max: usize) -> String {
-    let count = text.chars().count();
-    if count <= max {
+    if columns(text) <= max {
         return text.to_string();
     }
-    let kept: String = text.chars().skip(count + 1 - max).collect();
+    let kept: Vec<char> = within(text.chars().rev(), max.saturating_sub(1)).collect();
+    let kept: String = kept.into_iter().rev().collect();
     format!("…{kept}")
+}
+
+/// The leading `characters` that fit in `room` columns.
+fn within(characters: impl Iterator<Item = char>, room: usize) -> impl Iterator<Item = char> {
+    let mut used = 0;
+    characters.take_while(move |&character| {
+        used += char_columns(character);
+        used <= room
+    })
 }
 
 /// One face of the font file, in the form swash reads.
@@ -63,7 +82,9 @@ pub struct Font {
 
 impl Font {
     pub fn load(px: f32) -> Font {
-        let [regular, bold] = font_files();
+        let mut database = fontdb::Database::new();
+        database.load_system_fonts();
+        let [regular, bold] = font_files(&database);
         Font::new(regular, bold, px)
     }
 
@@ -90,9 +111,7 @@ impl Font {
 
 /// The bytes of the font files holding the regular and bold faces, and
 /// the index of each face in its file.
-fn font_files() -> [(Rc<[u8]>, usize); 2] {
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
+fn font_files(db: &fontdb::Database) -> [(Rc<[u8]>, usize); 2] {
     [fontdb::Weight::NORMAL, fontdb::Weight::BOLD].map(|weight| {
         let query = fontdb::Query {
             families: &[fontdb::Family::Name(FONT_FAMILY), fontdb::Family::Monospace],
@@ -109,86 +128,157 @@ fn font_files() -> [(Rc<[u8]>, usize); 2] {
     })
 }
 
-/// The chrome and menu fonts, each at one size in pixels, and the
-/// state swash rasterizes with.
+/// The chrome and menu fonts, each at one size in pixels, the fonts
+/// that stand in for characters they lack, and the state swash
+/// rasterizes with.
 pub struct Fonts {
     pub chrome: Font,
     pub menu: Font,
     context: ScaleContext,
+    database: fontdb::Database,
+    fallbacks: Vec<(fontdb::ID, FaceFile)>,
+
+    /// The index in `fallbacks` of the font that draws each character
+    /// the main font lacks, or `None` when no installed font draws it.
+    fallback_for: HashMap<char, Option<usize>>,
+}
+
+/// One glyph's coverage mask, placed on its cell.
+pub struct Glyph {
+    pub width: u32,
+    pub height: u32,
+
+    /// Offset of the mask from the cell's top left corner, in pixels.
+    pub left: i32,
+    pub top: i32,
+
+    /// One byte of coverage per pixel.
+    pub coverage: Vec<u8>,
 }
 
 impl Fonts {
     pub fn load(chrome_px: f32, menu_px: f32) -> Fonts {
-        let [regular, bold] = font_files();
+        let mut database = fontdb::Database::new();
+        database.load_system_fonts();
+        let [regular, bold] = font_files(&database);
         let font = |px: f32| Font::new(regular.clone(), bold.clone(), px);
         Fonts {
             chrome: font(chrome_px),
             menu: font(menu_px),
             context: ScaleContext::new(),
+            database,
+            fallbacks: Vec::new(),
+            fallback_for: HashMap::new(),
         }
     }
 
-    /// `text` in `face`, tinted `color`, as premultiplied RGBA pixels.
-    pub fn rasterize(&mut self, face: Face, text: &str, color: Rgba) -> Run {
-        let context = &mut self.context;
-        match (face, text.chars().next()) {
-            (Face::Icon, Some(icon)) => raster_icon(context, &self.chrome, icon, color),
-            (Face::Chrome | Face::Icon, _) => raster_run(context, &self.chrome, false, text, color),
-            (Face::ChromeBold, _) => raster_run(context, &self.chrome, true, text, color),
-            (Face::Menu, _) => raster_run(context, &self.menu, false, text, color),
-            (Face::MenuBold, _) => raster_run(context, &self.menu, true, text, color),
-        }
-    }
-}
-
-pub struct Run {
-    pub pixels: Vec<u8>,
-    pub width: i32,
-    pub height: i32,
-    pub left: i32,
-    pub top: i32,
-}
-
-fn raster_run(context: &mut ScaleContext, font: &Font, bold: bool, text: &str, color: Rgba) -> Run {
-    let cell_width = font.cell_width as i32;
-    let font_ref = if bold { &font.bold } else { &font.regular }.as_ref();
-    let mut scaler = context.builder(font_ref).size(font.px).hint(true).build();
-    let mut images = Vec::new();
-    let (mut left, mut top) = (0, 0);
-    let mut right = text.chars().count() as i32 * cell_width;
-    let mut bottom = font.cell_height as i32;
-    for (i, ch) in text.chars().enumerate() {
-        let glyph = font_ref.charmap().map(ch);
-        let Some(image) = Render::new(&[Source::Outline]).render(&mut scaler, glyph) else {
-            continue;
+    /// The mask of `character` in `face`, or `None` when it has no ink.
+    pub fn glyph(&mut self, face: Face, character: char) -> Option<Glyph> {
+        let (font, bold) = match face {
+            Face::Chrome | Face::Icon => (&self.chrome, false),
+            Face::ChromeBold => (&self.chrome, true),
+            Face::Menu => (&self.menu, false),
+            Face::MenuBold => (&self.menu, true),
         };
-        let x = i as i32 * cell_width + image.placement.left;
-        let y = font.baseline - image.placement.top;
-        left = left.min(x);
-        top = top.min(y);
-        right = right.max(x + image.placement.width as i32);
-        bottom = bottom.max(y + image.placement.height as i32);
-        images.push((x, y, image));
-    }
-    let (width, height) = (right - left, bottom - top);
-    let mut coverage = vec![0u8; (width * height) as usize];
-    for (x, y, image) in &images {
-        let image_width = image.placement.width as i32;
-        for row in 0..image.placement.height as i32 {
-            for column in 0..image_width {
-                let value = image.data[(row * image_width + column) as usize];
-                let at = ((y - top + row) * width + (x - left + column)) as usize;
-                coverage[at] = coverage[at].max(value);
+        let main = if bold { &font.bold } else { &font.regular }.as_ref();
+        let id = main.charmap().map(character);
+        let (font_ref, id, px) = if id != 0 {
+            (main, id, font.px)
+        } else {
+            match self.fallback_for.get(&character) {
+                Some(&found) => found,
+                None => {
+                    let found = find_fallback(
+                        &self.database,
+                        &mut self.context,
+                        &mut self.fallbacks,
+                        character,
+                    );
+                    self.fallback_for.insert(character, found);
+                    found
+                }
             }
+            .map_or((main, 0, font.px), |index| {
+                let fallback = self.fallbacks[index].1.as_ref();
+                let id = fallback.charmap().map(character);
+                let cells = char_columns(character).max(1) as u32;
+                (fallback, id, fitting_px(fallback, id, font, cells))
+            })
+        };
+        let context = &mut self.context;
+        if face == Face::Icon {
+            return icon(context, font_ref, id, font);
         }
+        let image = render(context, font_ref, id, px)?;
+        Some(Glyph {
+            width: image.placement.width,
+            height: image.placement.height,
+            left: image.placement.left,
+            top: font.baseline - image.placement.top,
+            coverage: image.data,
+        })
     }
-    Run {
-        pixels: tint(&coverage, color),
-        width,
-        height,
-        left,
-        top,
+}
+
+fn render(
+    context: &mut ScaleContext,
+    font: FontRef,
+    id: GlyphId,
+    px: f32,
+) -> Option<swash::scale::image::Image> {
+    let mut scaler = context.builder(font).size(px).hint(true).build();
+    Render::new(&[Source::Outline]).render(&mut scaler, id)
+}
+
+/// The largest size, up to the main font's, at which `id` is no wider
+/// than `cells` cells of `font`.
+fn fitting_px(fallback: FontRef, id: GlyphId, font: &Font, cells: u32) -> f32 {
+    let advance = fallback.glyph_metrics(&[]).scale(1.0).advance_width(id);
+    if advance <= 0.0 {
+        return font.px;
     }
+    ((cells * font.cell_width) as f32 / advance).min(font.px)
+}
+
+/// The index in `fallbacks` of an installed font that draws `character`
+/// in outline, adding the font to `fallbacks` when it is new.
+fn find_fallback(
+    database: &fontdb::Database,
+    context: &mut ScaleContext,
+    fallbacks: &mut Vec<(fontdb::ID, FaceFile)>,
+    character: char,
+) -> Option<usize> {
+    if let Some(index) =
+        (fallbacks.iter()).position(|(_, file)| draws(context, file.as_ref(), character))
+    {
+        return Some(index);
+    }
+    let mut faces: Vec<&fontdb::FaceInfo> = (database.faces())
+        .filter(|face| face.weight == fontdb::Weight::NORMAL && face.style == fontdb::Style::Normal)
+        .collect();
+    faces.sort_by_key(|face| !face.monospaced);
+    let face = faces.into_iter().find(|face| {
+        database
+            .with_face_data(face.id, |data, index| {
+                FontRef::from_index(data, index as usize)
+                    .is_some_and(|font| draws(context, font, character))
+            })
+            .unwrap_or(false)
+    })?;
+    let file = database.with_face_data(face.id, |data, index| {
+        FaceFile::new((Rc::from(data), index as usize))
+    })?;
+    fallbacks.push((face.id, file));
+    Some(fallbacks.len() - 1)
+}
+
+/// Whether `font` has an outline for `character`.
+//
+// a font with only a colour bitmap for it, as emoji fonts have, maps the
+// character but renders nothing from Source::Outline
+fn draws(context: &mut ScaleContext, font: FontRef, character: char) -> bool {
+    let id = font.charmap().map(character);
+    id != 0 && render(context, font, id, 16.0).is_some()
 }
 
 /// The ink height every icon is drawn at, as a fraction of the font size.
@@ -197,55 +287,25 @@ fn raster_run(context: &mut ScaleContext, font: &Font, bold: bool, text: &str, c
 // set; the pin glyphs are taller and are drawn at this height too
 const ICON_HEIGHT: f32 = 0.68;
 
-/// One glyph rasterized so its ink is no taller than `ICON_HEIGHT` and
-/// centred in a cell.
-fn raster_icon(context: &mut ScaleContext, font: &Font, icon: char, color: Rgba) -> Run {
-    let font_ref = font.regular.as_ref();
-    let glyph = font_ref.charmap().map(icon);
-    let render = |context: &mut ScaleContext, px: f32| {
-        let mut scaler = context.builder(font_ref).size(px).hint(true).build();
-        Render::new(&[Source::Outline]).render(&mut scaler, glyph)
-    };
-    let Some(mut image) = render(context, font.px) else {
-        return Run {
-            pixels: Vec::new(),
-            width: 0,
-            height: 0,
-            left: 0,
-            top: 0,
-        };
-    };
+/// The glyph `id` rasterized so its ink is no taller than
+/// `ICON_HEIGHT` and centred in a cell.
+fn icon(context: &mut ScaleContext, font_ref: FontRef, id: GlyphId, font: &Font) -> Option<Glyph> {
+    let mut image = render(context, font_ref, id, font.px)?;
     let most = font.px * ICON_HEIGHT;
     if image.placement.height as f32 > most + 0.5 {
         let px = font.px * most / image.placement.height as f32;
-        if let Some(smaller) = render(context, px) {
+        if let Some(smaller) = render(context, font_ref, id, px) {
             image = smaller;
         }
     }
-    let (width, height) = (image.placement.width as i32, image.placement.height as i32);
-    Run {
-        pixels: tint(&image.data, color),
+    let (width, height) = (image.placement.width, image.placement.height);
+    Some(Glyph {
         width,
         height,
-        left: (font.cell_width as i32 - width) / 2,
-        top: (font.cell_height as i32 - height) / 2,
-    }
-}
-
-fn tint(coverage: &[u8], color: Rgba) -> Vec<u8> {
-    coverage
-        .iter()
-        .flat_map(|&value| {
-            let alpha = value as f32 / 255.0 * color[3];
-            let channel = |c: f32| (c * alpha * 255.0).round() as u8;
-            [
-                channel(color[0]),
-                channel(color[1]),
-                channel(color[2]),
-                (alpha * 255.0).round() as u8,
-            ]
-        })
-        .collect()
+        left: (font.cell_width as i32 - width as i32) / 2,
+        top: (font.cell_height as i32 - height as i32) / 2,
+        coverage: image.data,
+    })
 }
 
 #[cfg(test)]
@@ -265,45 +325,107 @@ mod tests {
     }
 
     #[test]
-    fn a_run_covers_its_cells_and_any_glyph_that_overflows_them() {
-        let font = Font::load(14.0);
-        let mut context = ScaleContext::new();
-        let run = raster_run(&mut context, &font, false, "ab", [1.0; 4]);
-        assert!(run.width >= 2 * font.cell_width as i32);
-        assert!(run.height >= font.cell_height as i32);
-        assert_eq!(run.pixels.len(), (run.width * run.height * 4) as usize);
-        assert!(run.pixels.iter().any(|&byte| byte > 0));
-        let icon = raster_run(&mut context, &font, false, "\u{f0156}", [1.0; 4]);
-        assert!(icon.width > font.cell_width as i32);
+    fn wide_characters_take_two_columns_and_combining_marks_none() {
+        assert_eq!(columns("日本"), 4);
+        assert_eq!(columns("e\u{301}"), 1);
+        assert_eq!(columns("una"), 3);
     }
 
     #[test]
-    fn a_bold_run_has_more_ink_than_a_regular_one_on_the_same_cells() {
-        let font = Font::load(14.0);
-        let mut context = ScaleContext::new();
-        let regular = raster_run(&mut context, &font, false, "decade", [1.0; 4]);
-        let bold = raster_run(&mut context, &font, true, "decade", [1.0; 4]);
-        let ink = |run: &Run| run.pixels.iter().map(|&byte| byte as u32).sum::<u32>();
-        assert!(ink(&bold) > ink(&regular));
-        assert_eq!(bold.width, regular.width);
+    fn text_is_cut_by_columns_and_a_wide_character_that_would_straddle_the_cut_goes() {
+        assert_eq!(fit("日本語", 4), "日…");
+        assert_eq!(fit("日本語", 6), "日本語");
+        assert_eq!(tail("日本語", 4), "…語");
+        assert_eq!(fit("cafe\u{301}s!", 5), "cafe\u{301}…");
     }
 
     #[test]
-    fn every_icon_is_drawn_no_taller_than_the_shared_icon_height() {
-        let font = Font::load(28.0);
-        let mut context = ScaleContext::new();
-        let heights: Vec<i32> = [
+    fn a_main_font_glyph_lies_inside_its_cell_give_or_take_a_pixel() {
+        let mut fonts = Fonts::load(14.0, 20.0);
+        for face in [Face::Chrome, Face::ChromeBold, Face::Menu] {
+            let font = if face == Face::Menu {
+                &fonts.menu
+            } else {
+                &fonts.chrome
+            };
+            let (cell_width, cell_height) = (font.cell_width as i32, font.cell_height as i32);
+            for character in '!'..='~' {
+                let glyph = fonts.glyph(face, character).unwrap();
+                assert_eq!(glyph.coverage.len(), (glyph.width * glyph.height) as usize);
+                assert!(glyph.left >= -1, "{character:?}");
+                assert!(
+                    glyph.left + glyph.width as i32 <= cell_width + 1,
+                    "{character:?}"
+                );
+                assert!(glyph.top >= -1, "{character:?}");
+                assert!(
+                    glyph.top + glyph.height as i32 <= cell_height + 1,
+                    "{character:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_character_the_main_font_lacks_comes_from_another_font_and_fits_its_cells() {
+        let mut fonts = Fonts::load(14.0, 14.0);
+        assert_eq!(fonts.chrome.regular.as_ref().charmap().map('日'), 0);
+        let glyph = fonts.glyph(Face::Chrome, '日').unwrap();
+        assert!(glyph.coverage.iter().any(|&value| value > 0));
+        assert!(glyph.left >= -1);
+        assert!(glyph.left + glyph.width as i32 <= 2 * fonts.chrome.cell_width as i32 + 1);
+        assert_eq!(fonts.fallbacks.len(), 1);
+        fonts.glyph(Face::ChromeBold, '本').unwrap();
+        assert_eq!(fonts.fallbacks.len(), 1);
+    }
+
+    #[test]
+    fn a_character_no_font_draws_is_the_main_fonts_missing_glyph_box() {
+        let mut fonts = Fonts::load(14.0, 14.0);
+        let glyph = fonts.glyph(Face::Chrome, '\u{10fffd}').unwrap();
+        assert!(glyph.coverage.iter().any(|&value| value > 0));
+        assert_eq!(fonts.fallback_for.get(&'\u{10fffd}'), Some(&None));
+    }
+
+    #[test]
+    fn a_space_has_no_ink() {
+        let mut fonts = Fonts::load(14.0, 14.0);
+        let ink = fonts
+            .glyph(Face::Chrome, ' ')
+            .map_or(0, |glyph| glyph.coverage.len());
+        assert_eq!(ink, 0);
+    }
+
+    #[test]
+    fn a_bold_glyph_has_more_ink_than_a_regular_one() {
+        let mut fonts = Fonts::load(14.0, 14.0);
+        let ink = |glyph: Glyph| {
+            glyph
+                .coverage
+                .iter()
+                .map(|&value| value as u32)
+                .sum::<u32>()
+        };
+        let regular = ink(fonts.glyph(Face::Chrome, 'd').unwrap());
+        let bold = ink(fonts.glyph(Face::ChromeBold, 'd').unwrap());
+        assert!(bold > regular);
+    }
+
+    #[test]
+    fn every_icon_is_drawn_no_taller_than_the_shared_icon_height_and_inside_its_cell() {
+        let mut fonts = Fonts::load(28.0, 28.0);
+        let most = (28.0 * ICON_HEIGHT).round() as u32 + 1;
+        for icon in [
             '\u{f0403}',
             '\u{f0931}',
             '\u{f0293}',
             '\u{f0156}',
             '\u{f0093}',
             '\u{f0096}',
-        ]
-        .into_iter()
-        .map(|icon| raster_icon(&mut context, &font, icon, [1.0; 4]).height)
-        .collect();
-        let most = (28.0 * ICON_HEIGHT).round() as i32 + 1;
-        assert!(heights.iter().all(|&height| height > 0 && height <= most));
+        ] {
+            let glyph = fonts.glyph(Face::Icon, icon).unwrap();
+            assert!(glyph.height > 0 && glyph.height <= most);
+            assert!(glyph.top >= 0);
+        }
     }
 }
