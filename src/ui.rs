@@ -5,11 +5,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use crate::grid::{Point, Rect, Size};
-use crate::input::{Cursor, Event, KeyEvent, Modifier, Mods};
+use crate::input::{Chord, Cursor, Event, KeyEvent, Modifier, Mods};
 use crate::scene::{Face, Scene};
 use crate::theme::{Palette, Rgba, mix};
 
 mod chrome;
+mod command;
 mod draw;
 mod field;
 mod layout;
@@ -22,6 +23,7 @@ pub(crate) mod test;
 mod widgets;
 
 pub use chrome::{PanePart, PanesSignal};
+use command::{Command, CommandPalette};
 pub use field::FieldSignal;
 pub use overlay::{Answer, Choice, Entry};
 use route::{Route, Typed};
@@ -348,6 +350,9 @@ struct Tree {
     order: Vec<usize>,
     index: HashMap<Id, usize>,
     roots: [Option<usize>; 4],
+
+    /// The commands the build declared, in the order it declared them.
+    commands: Vec<Command>,
 }
 
 impl Tree {
@@ -476,6 +481,16 @@ pub struct Ui {
 
     /// The one menu that is open.
     menu: Option<overlay::Menu>,
+
+    /// The commands this build has declared.
+    commands: Vec<Command>,
+
+    /// The chords the settings give to commands, by title.
+    chords: HashMap<String, Chord>,
+
+    /// The title of the command that runs in this build.
+    running: Option<String>,
+    command_palette: Option<CommandPalette>,
 }
 
 impl Default for Ui {
@@ -519,6 +534,10 @@ impl Ui {
             settings_pane_modifier: Modifier::Ctrl,
             pane_modifier: None,
             menu: None,
+            commands: Vec::new(),
+            chords: HashMap::new(),
+            running: None,
+            command_palette: None,
         }
     }
 
@@ -531,6 +550,7 @@ impl Ui {
             (input.window, input.scale, input.metrics, input.now_ms);
         self.begin(input);
         build(self);
+        self.build_palette();
         self.finish();
         let mut again = |ui: &mut Ui| {
             let input = FrameInput {
@@ -544,6 +564,7 @@ impl Ui {
             };
             ui.begin(input);
             build(ui);
+            ui.build_palette();
             ui.finish();
         };
         if twice {
@@ -567,6 +588,8 @@ impl Ui {
         self.primary = input.primary;
         self.builds += 1;
         self.asked_close.set(false);
+        self.running = self.route.run.take();
+        self.commands.clear();
         self.route.take(&self.events, &self.last);
         self.boxes.clear();
         self.roots = [None; 4];
@@ -603,6 +626,7 @@ impl Ui {
             order,
             index,
             roots: self.roots,
+            commands: std::mem::take(&mut self.commands),
         };
         let builds = self.builds;
         self.menu.take_if(|menu| menu.built != builds);

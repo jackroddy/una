@@ -80,6 +80,7 @@ impl App {
         let mut ui = Ui::new();
         ui.set_palette(theme.palette.clone());
         ui.set_settings_pane_modifier(settings.pane_modifier);
+        ui.set_chords(settings.keys.clone());
         Ok(App {
             window,
             event_loop,
@@ -193,6 +194,7 @@ impl App {
         if self.settings.refresh() {
             self.ui
                 .set_settings_pane_modifier(self.settings.pane_modifier);
+            self.ui.set_chords(self.settings.keys.clone());
             self.fonts_scale = None;
             self.window.request_frame();
         }

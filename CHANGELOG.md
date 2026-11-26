@@ -58,6 +58,12 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Ui::menu_button`, a button that opens a menu below itself, and `Ui::dropdown`, a button that shows the selected option and opens a menu of the options.
 - `Ui::dialog`, a question in the large style on `Layer::Modal`, over the window darkened by a black fill at 35% opacity. A click on a `Choice`, Enter on the selected one, or the choice's key returns an `Answer`. Escape returns `Answer::Dismissed`. The choices take no input for the first half second, so a key typed just before the dialog opened cannot answer it.
 - `Ui::tooltip`, which shows text below a box on `Layer::Tooltip` once the pointer has rested on the box for half a second. The text goes when the pointer leaves the box.
+- `Ui::command`, which declares a command as a frame is built and returns true in the frame where it runs. A command exists while frames keep declaring it. Pressing its chord, such as `ctrl+o`, runs it. A key without Ctrl, Alt or Super goes to a focused field before any chord is matched, and a key that matches no chord goes to the focused box. A debug build panics on a chord that does not parse and on a second command with the same title.
+- The command palette, which `Ui::open_palette` and Ctrl+Shift+P open. It lists the commands of the last frame with their chords in key caps, and keeps those whose title holds the typed text, in any letter case. Up and Down move the selection. Enter or a click runs a command, and Escape or a press outside the palette closes it. It is drawn in the large style over the darkened window, as a dialog is.
+- `Ui::set_chords`, which gives commands the chords from the `[keys]` table of the settings in place of the ones in the code. `App` passes them at start and whenever the settings file changes.
+- Commands that `Ui::panes` declares for the focused pane. They focus the pane in a direction, swap it with its neighbour in a direction, zoom it, ask to close it through `PanesSignal::close`, and show its next or previous tab. They have no chords unless the settings give them some.
+- `Chord` implements `Display`, which writes a chord as `Chord::parse` reads it.
+- `examples/widgets.rs` declares four commands and has a button that opens the palette.
 - A menu or a dialog larger than the window is cut off at the window's edge and scrolls.
 - `examples/widgets.rs` shows a menu button, a right-click menu, a dropdown, a dialog and tooltips.
 

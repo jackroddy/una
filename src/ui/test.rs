@@ -1,6 +1,6 @@
 use super::{FrameInput, Metrics, Requests, Signal, Ui};
 use crate::grid::{Rect, Size};
-use crate::input::{Button, Event, Key, KeyEvent, Mods};
+use crate::input::{Button, Chord, Event, Key, KeyEvent, Mods};
 use crate::scene::Scene;
 
 pub fn metrics() -> Metrics {
@@ -173,4 +173,13 @@ pub fn key(key: Key) -> KeyEvent {
         pressed: true,
         repeat: false,
     }
+}
+
+/// A press of the chord written as `text`, such as "ctrl+o".
+pub fn chord(text: &str) -> Event {
+    let chord = Chord::parse(text).unwrap();
+    Event::Key(KeyEvent {
+        mods: chord.mods,
+        ..key(chord.key)
+    })
 }

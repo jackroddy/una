@@ -4,7 +4,7 @@ use super::widgets::{CLOSE_ICON, PILL_RADIUS};
 use super::{Align, Flow, Id, Layer, Length, Look, Spec, Style, Ui};
 use crate::grid::{CellRect, Point, Size, scaled};
 use crate::input::{Cursor, Modifier};
-use crate::panes::{Axis, Drop, Pane, PaneTree, drop_zones, edge_strips};
+use crate::panes::{Axis, Direction, Drop, Pane, PaneTree, drop_zones, edge_strips};
 use crate::scene::Face;
 use crate::theme::Rgba;
 
@@ -25,6 +25,27 @@ const GHOST_MIN: (u32, u32) = (8, 3);
 
 /// The opacity of the fill of the drop zone under the pointer.
 const DROP_ALPHA: f32 = 0.35;
+
+/// The titles of the commands that focus the pane in each direction, and
+/// that move the focused pane there.
+const DIRECTIONS: [(Direction, &str, &str); 4] = [
+    (
+        Direction::Left,
+        "Focus the pane to the left",
+        "Move the pane left",
+    ),
+    (
+        Direction::Down,
+        "Focus the pane below",
+        "Move the pane down",
+    ),
+    (Direction::Up, "Focus the pane above", "Move the pane up"),
+    (
+        Direction::Right,
+        "Focus the pane to the right",
+        "Move the pane right",
+    ),
+];
 
 /// Which part of a pane `Ui::panes` asks the app to build.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -144,7 +165,8 @@ impl Ui {
 
     /// The panes of `tree` with their outlines, tab strips and bars, filling
     /// the parent box. `build` is called for each visible pane's content,
-    /// and for its bar while the bar shows.
+    /// and for its bar while the bar shows. The focused pane's commands
+    /// are declared with `Ui::command`.
     pub fn panes(
         &mut self,
         tree: &mut PaneTree,
@@ -157,6 +179,7 @@ impl Ui {
         let origin = self.fit_area(id, tree, &mut state);
         let mut signal = PanesSignal::default();
         self.pane_clicks(id, tree, &mut signal);
+        self.pane_commands(tree, &mut signal);
         self.drag_boundaries(id, tree, origin);
         state.drag = self.drag_pane(id, tree, state.drag, origin);
         signal.changed = tree.panes.iter().map(|pane| pane.rect).ne(before);
@@ -266,6 +289,46 @@ impl Ui {
             }
             if self.signal(ids.zoom).clicked {
                 tree.toggle_zoom(pane);
+            }
+        }
+    }
+
+    /// Declares the commands for the focused pane, and does the one that ran.
+    fn pane_commands(&mut self, tree: &mut PaneTree, signal: &mut PanesSignal) {
+        let focused = tree.focused;
+        let Some(pane) = tree.pane(focused) else {
+            return;
+        };
+        let tabs = pane.tabs.len();
+        let neighbours = DIRECTIONS.map(|(direction, ..)| tree.neighbour(direction));
+        for ((_, focus, move_to), neighbour) in DIRECTIONS.iter().zip(neighbours) {
+            let Some(neighbour) = neighbour else {
+                continue;
+            };
+            if self.command(focus, None) {
+                tree.focused = neighbour;
+            }
+            if self.command(move_to, None) {
+                tree.apply_drop(focused, Drop::Swap(neighbour));
+            }
+        }
+        if self.command("Zoom the pane", None) {
+            tree.toggle_zoom(focused);
+        }
+        if self.command("Close the pane", None) {
+            signal.close = Some(focused);
+        }
+        if tabs < 2 {
+            return;
+        }
+        for (forward, title) in [
+            (true, "Show the next tab"),
+            (false, "Show the previous tab"),
+        ] {
+            if self.command(title, None)
+                && let Some(pane) = tree.pane_mut(focused)
+            {
+                pane.step_tab(forward);
             }
         }
     }
@@ -750,9 +813,10 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test::{Frame, click, frames, move_to, press, release};
+    use super::super::test::{Frame, chord, click, frames, move_to, press, release};
     use super::*;
     use crate::grid::Rect;
+    use crate::input::Chord;
     use crate::input::{Event, Mods};
     use crate::panes::{ContentId, Tab};
     use crate::scene::Shape;
@@ -1390,5 +1454,62 @@ mod tests {
         // over the dragged pane itself in the left edge strip: the strip alone
         assert_eq!(boxes[4][..boxes[4].len() - 1], [rect(0, 0, 20, 1)]);
         assert!(boxes[5].is_empty());
+    }
+
+    #[test]
+    fn the_pane_commands_focus_move_zoom_close_and_step_through_tabs() {
+        let mut tree = three_anchors();
+        for (index, label) in ["one", "two"].into_iter().enumerate() {
+            let tab = Tab {
+                content: ContentId(index as u64),
+                label: label.to_string(),
+            };
+            tree.pane_mut(2).unwrap().add_tab(index, tab);
+        }
+        let bound = [
+            ("Focus the pane below", "alt+j"),
+            ("Move the pane left", "alt+shift+h"),
+            ("Show the next tab", "alt+n"),
+            ("Zoom the pane", "alt+m"),
+            ("Close the pane", "alt+w"),
+        ];
+        let keys: Vec<(String, Chord)> = (bound.iter())
+            .map(|(title, text)| (title.to_string(), Chord::parse(text).unwrap()))
+            .collect();
+        let pressed = ["", "alt+j", "alt+shift+h", "alt+n", "alt+m", "alt+w"];
+        let steps = (pressed.iter().enumerate())
+            .map(|(ms, text)| {
+                let events = (!text.is_empty()).then(|| chord(text));
+                (ms as u64, events.into_iter().collect())
+            })
+            .collect();
+        let mut seen = Vec::new();
+        let mut closed = Vec::new();
+        frames(WINDOW, steps, |ui| {
+            ui.set_chords(keys.clone());
+            closed.extend(ui.panes(&mut tree, content).close);
+            let left = tree.pane(2).unwrap().rect.column == 0;
+            seen.push((tree.focused, left, tree.pane(2).unwrap().shown));
+        });
+        assert_eq!(seen[2], (2, false, 1), "focus moved down from terminal");
+        assert_eq!(seen[4], (2, true, 1), "code swapped with chat");
+        assert_eq!(seen[6], (2, true, 0), "the next tab wraps to the first");
+        assert_eq!(tree.zoom, Some(2));
+        assert_eq!(closed, [2]);
+    }
+
+    #[test]
+    fn a_pane_command_with_nowhere_to_go_is_not_declared() {
+        let mut tree = three_anchors();
+        let steps = vec![(0, vec![]), (1, vec![chord("ctrl+shift+p")])];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.panes(&mut tree, content);
+        });
+        assert!(frames[1].shows("Focus the pane to the left"));
+        assert!(frames[1].shows("Focus the pane below"));
+        assert!(!frames[1].shows("Focus the pane above"));
+        assert!(!frames[1].shows("Move the pane right"));
+        assert!(frames[1].shows("Zoom the pane"));
+        assert!(!frames[1].shows("Show the next tab"));
     }
 }

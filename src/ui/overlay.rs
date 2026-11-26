@@ -21,8 +21,8 @@ const DIALOG_COLUMNS: i32 = 40;
 /// The columns an entry's icon takes, with the space after it.
 const ICON_COLUMNS: u16 = 3;
 
-/// The fill over the window behind a dialog.
-const SCRIM: Rgba = [0.0, 0.0, 0.0, 0.35];
+/// The fill over the window behind a dialog and the command palette.
+pub(super) const SCRIM: Rgba = [0.0, 0.0, 0.0, 0.35];
 
 const CHEVRON_ICON: char = '\u{f0140}';
 
@@ -110,15 +110,15 @@ struct Rest {
 }
 
 /// A row of a menu or a dialog.
-struct Row<'a> {
-    icon: Option<char>,
-    label: &'a str,
+pub(super) struct Row<'a> {
+    pub icon: Option<char>,
+    pub label: &'a str,
 
     /// The text of a key cap at the row's right.
-    cap: Option<&'a str>,
-    destructive: bool,
-    available: bool,
-    selected: bool,
+    pub cap: Option<&'a str>,
+    pub destructive: bool,
+    pub available: bool,
+    pub selected: bool,
 }
 
 /// The fill, text colour and icon colour of `row`.
@@ -147,7 +147,7 @@ fn inside(at: Point, size: Size, window: Size) -> Rect {
 
 /// Moves `selected` among `count` rows by Up and Down, stopping at the ends.
 /// Returns whether `key` was one of them.
-fn move_selection(key: &KeyEvent, selected: &mut usize, count: usize) -> bool {
+pub(super) fn move_selection(key: &KeyEvent, selected: &mut usize, count: usize) -> bool {
     match key.key {
         Key::Up => *selected = selected.saturating_sub(1),
         Key::Down => *selected = (*selected + 1).min(count.saturating_sub(1)),
@@ -157,7 +157,7 @@ fn move_selection(key: &KeyEvent, selected: &mut usize, count: usize) -> bool {
 }
 
 /// A box of a row's `text`, `rise` pixels below the row's key cap.
-fn row_text(text: &str, face: Face, width: Length, rise: i32, color: Rgba) -> Spec<'_> {
+pub(super) fn row_text(text: &str, face: Face, width: Length, rise: i32, color: Rgba) -> Spec<'_> {
     Spec {
         text,
         width,
@@ -172,7 +172,7 @@ fn row_text(text: &str, face: Face, width: Length, rise: i32, color: Rgba) -> Sp
     }
 }
 
-fn pointer_moved(events: &[Event]) -> bool {
+pub(super) fn pointer_moved(events: &[Event]) -> bool {
     (events.iter()).any(|event| matches!(event, Event::PointerMoved { .. }))
 }
 
@@ -646,7 +646,13 @@ impl Ui {
 
     /// A box at `rect` with the style's shadow under it, its fill and
     /// border, and `children` inside its padding. The box takes focus.
-    fn panel(&mut self, id: Id, style: &Style, rect: Rect, children: impl FnOnce(&mut Ui)) {
+    pub(super) fn panel(
+        &mut self,
+        id: Id,
+        style: &Style,
+        rect: Rect,
+        children: impl FnOnce(&mut Ui),
+    ) {
         let radius = style.px(self, style.radius);
         let shadow = Spec {
             width: Length::Fill(1),
@@ -696,7 +702,7 @@ impl Ui {
 
     /// One row of a menu or a dialog, one row of `style` high, with its
     /// fill inside the style's gap. Returns the signal of the filled box.
-    fn overlay_row(&mut self, style: &Style, id: Id, row: &Row) -> Signal {
+    pub(super) fn overlay_row(&mut self, style: &Style, id: Id, row: &Row) -> Signal {
         let cell = self.metrics.cell(style.face);
         let px = |length| style.px(self, length);
         let (height, gap, rise) = (px(style.row), px(style.fill_gap), px(style.key_rise));
@@ -755,7 +761,7 @@ impl Ui {
 
     /// `text` in a key cap, with an edge drawn under it, dimmed unless
     /// `available`.
-    fn key_cap(&mut self, style: &Style, text: &str, available: bool) {
+    pub(super) fn key_cap(&mut self, style: &Style, text: &str, available: bool) {
         let palette = &self.palette;
         let (edge, color) = if available {
             (palette.border, palette.light_foreground)

@@ -18,6 +18,18 @@ fn main() {
     let mut asking = false;
     let mut answered = String::from("no answer yet");
     app.run(|ui| {
+        if ui.command("Count a click", Some("ctrl+k")) {
+            clicks += 1;
+        }
+        if ui.command("Toggle wrap", Some("alt+w")) {
+            wrap = !wrap;
+        }
+        if ui.command("Clear the name", None) {
+            name.clear();
+        }
+        if ui.command("Ask to quit", Some("ctrl+q")) {
+            asking = true;
+        }
         ui.column(|ui| {
             ui.row(|ui| {
                 ui.label("Every widget of una");
@@ -38,6 +50,12 @@ fn main() {
                 }
                 ui.space(Length::Cells(1));
                 ui.label(&format!("clicked {clicks} times"));
+                ui.space(Length::Cells(1));
+                if ui.button("Commands…").clicked {
+                    ui.open_palette();
+                }
+                ui.space(Length::Cells(1));
+                ui.label("or press Ctrl+Shift+P");
             });
             ui.row(|ui| {
                 ui.toggle("Wrap", &mut wrap);

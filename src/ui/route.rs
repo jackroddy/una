@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use super::{Id, Layer, Node, Signal, Tree};
 use crate::grid::Rect;
-use crate::input::{Button, Cursor, Event, Key, KeyEvent, Mods};
+use crate::input::{Button, Chord, Cursor, Event, Key, KeyEvent, Mods};
 
 const DOUBLE_CLICK_MS: u32 = 400;
 const DOUBLE_CLICK_PX: f64 = 4.0;
@@ -62,6 +62,10 @@ pub(super) struct Route {
 
     /// The compositor asked the window to close in this build.
     pub close: bool,
+
+    /// The title of the command a chord or the palette ran, which runs
+    /// in the next build.
+    pub run: Option<String>,
 }
 
 impl Tree {
@@ -243,7 +247,20 @@ impl Route {
             self.tab(key.mods.shift, tree);
             return;
         }
-        let Some(node) = self.focused(tree) else {
+        let focused = self.focused(tree);
+        let typing = plain && focused.is_some_and(|node| node.types);
+        let chord = Chord {
+            mods: key.mods,
+            key: key.key,
+        };
+        let bound = (tree.commands.iter()).find(|command| command.chord == Some(chord));
+        if let Some(command) = bound
+            && !typing
+        {
+            self.run = Some(command.title.clone());
+            return;
+        }
+        let Some(node) = focused else {
             return;
         };
         let types = plain && matches!(key.key, Key::Char(_) | Key::Space);

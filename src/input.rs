@@ -1,3 +1,5 @@
+use std::fmt;
+
 /// Something that happened to the window, with positions in physical
 /// pixels from its top left corner.
 #[derive(Clone, PartialEq, Debug)]
@@ -134,35 +136,57 @@ impl Chord {
     }
 }
 
+/// The keys written by name in a chord, other than F1 to F12.
+const KEY_NAMES: [(&str, Key); 14] = [
+    ("enter", Key::Enter),
+    ("escape", Key::Escape),
+    ("tab", Key::Tab),
+    ("space", Key::Space),
+    ("backspace", Key::Backspace),
+    ("delete", Key::Delete),
+    ("left", Key::Left),
+    ("right", Key::Right),
+    ("up", Key::Up),
+    ("down", Key::Down),
+    ("home", Key::Home),
+    ("end", Key::End),
+    ("pageup", Key::PageUp),
+    ("pagedown", Key::PageDown),
+];
+
 fn parse_key(name: &str) -> Option<Key> {
     let mut characters = name.chars();
     if let (Some(character), None) = (characters.next(), characters.next()) {
         return Some(Key::Char(character));
     }
-    let key = match name {
-        "enter" => Key::Enter,
-        "escape" => Key::Escape,
-        "tab" => Key::Tab,
-        "space" => Key::Space,
-        "backspace" => Key::Backspace,
-        "delete" => Key::Delete,
-        "left" => Key::Left,
-        "right" => Key::Right,
-        "up" => Key::Up,
-        "down" => Key::Down,
-        "home" => Key::Home,
-        "end" => Key::End,
-        "pageup" => Key::PageUp,
-        "pagedown" => Key::PageDown,
-        _ => {
-            let number: u8 = name.strip_prefix('f')?.parse().ok()?;
-            if !(1..=12).contains(&number) {
-                return None;
-            }
-            Key::Function(number)
+    if let Some(&(_, key)) = KEY_NAMES.iter().find(|(named, _)| *named == name) {
+        return Some(key);
+    }
+    let number: u8 = name.strip_prefix('f')?.parse().ok()?;
+    (1..=12).contains(&number).then_some(Key::Function(number))
+}
+
+/// Writes the chord as `Chord::parse` reads it, such as "ctrl+shift+p".
+impl fmt::Display for Chord {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let mods = [
+            (self.mods.ctrl, "ctrl"),
+            (self.mods.shift, "shift"),
+            (self.mods.alt, "alt"),
+            (self.mods.logo, "super"),
+        ];
+        for (_, name) in mods.iter().filter(|(held, _)| *held) {
+            write!(f, "{name}+")?;
         }
-    };
-    Some(key)
+        match self.key {
+            Key::Char(character) => write!(f, "{character}"),
+            Key::Function(number) => write!(f, "f{number}"),
+            key => {
+                let named = KEY_NAMES.iter().find(|(_, named)| *named == key);
+                f.write_str(named.map_or("other", |(name, _)| name))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -266,6 +290,19 @@ mod tests {
         assert_eq!(Chord::parse("f13"), None);
         assert_eq!(Chord::parse("f0"), None);
         assert_eq!(Chord::parse("p+ctrl"), None);
+    }
+
+    #[test]
+    fn a_chord_is_written_as_it_is_parsed() {
+        for text in [
+            "ctrl+shift+p",
+            "alt+super+f4",
+            "x",
+            "ctrl+pagedown",
+            "shift+space",
+        ] {
+            assert_eq!(Chord::parse(text).unwrap().to_string(), text);
+        }
     }
 
     #[test]
