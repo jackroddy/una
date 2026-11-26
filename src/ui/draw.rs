@@ -1,5 +1,6 @@
 use super::{Align, Metrics, Node, Tree, children};
-use crate::scene::{Scene, Shape};
+use crate::grid::Rect;
+use crate::scene::{Filter, Scene, Shape};
 use crate::text::{columns, fit};
 use crate::theme::Rgba;
 
@@ -41,6 +42,19 @@ fn draw_box(boxes: &[Node], i: usize, metrics: Metrics, scene: &mut Scene) {
     if let Some(placement) = node.surface.as_ref().and_then(|shown| shown.placement) {
         scene.shapes.push(Shape::Hole {
             rect: placement.hole,
+        });
+    }
+    if let Some((image, size)) = node.image {
+        scene.shapes.push(Shape::Image {
+            image,
+            source: Rect {
+                x: 0,
+                y: 0,
+                width: size.width,
+                height: size.height,
+            },
+            rect,
+            filter: Filter::Nearest,
         });
     }
     draw_text(node, metrics, scene);

@@ -67,6 +67,8 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - A menu or a dialog larger than the window is cut off at the window's edge and scrolls.
 - `examples/widgets.rs` shows a menu button, a right-click menu, a dropdown, a dialog and tooltips.
 - `examples/gallery.rs`, one window that uses the parts of una together. A top bar with a menu, buttons and toggles sits above three panes. One pane holds a list of 100,000 rows, a field and a dropdown. In the second, a worker thread draws the Mandelbrot set. A drag pans it and the wheel zooms it. The third lists the window's events. Each action has a command in the palette. A dialog asks before the window closes.
+- `Ui::load_image`, which takes an image's pixels as straight-alpha RGBA and returns an `Image`. `Ui::image` adds a box that shows an image at its own size, one image pixel per screen pixel. una uploads the pixels before it paints the frame, so an app can show an image in the frame that loads it. Clones of an `Image` share one image, and una frees it when the last clone drops. The box takes clicks, and its `Signal` holds hover, clicks and the pointer's position.
+- `examples/images.rs`, a column of thumbnails in a scroll box. The example makes six patterns in code, each at three sizes.
 
 ## [0.1.0] - 2026-11-26
 

@@ -53,7 +53,7 @@ pub enum Shape {
     Unclip,
 }
 
-/// An image the painter holds, from `Painter::image`.
+/// An image the painter holds, from `Painter::image` or `Ui::load_image`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ImageId(pub(crate) u32);
 

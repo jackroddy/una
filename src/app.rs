@@ -149,7 +149,16 @@ impl App {
                 primary: self.window.primary(),
             };
             let scene = self.ui.frame(input, &mut frame);
+            for load in self.ui.images().take_loaded() {
+                painter.upload_image(load.id, load.width, load.height, &load.pixels);
+            }
             painter.paint(&scene, size, &mut self.fonts);
+
+            // after the paint, as an image whose last handle dropped
+            // during the build can still be in this frame's scene
+            for image in self.ui.images().take_dropped() {
+                painter.drop_image(image);
+            }
 
             let requests = self.ui.take_requests();
             if let Some(title) = &requests.title {

@@ -630,21 +630,22 @@ impl Painter {
     /// When `rgba` is not four bytes per pixel.
     pub fn image(&mut self, width: u32, height: u32, rgba: &[u8]) -> ImageId {
         assert_eq!(rgba.len(), (width * height * 4) as usize);
-        let premultiplied: Vec<u8> = rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|pixel| {
-                let alpha = pixel[3] as u32;
-                let channel = |value: u8| ((value as u32 * alpha + 127) / 255) as u8;
-                [
-                    channel(pixel[0]),
-                    channel(pixel[1]),
-                    channel(pixel[2]),
-                    pixel[3],
-                ]
-            })
-            .collect();
+        let id = ImageId(self.next_image);
+        self.next_image += 1;
+        self.upload_image(id, width, height, &premultiply(rgba));
+        id
+    }
+
+    /// Holds an image under `id`, from RGBA bytes with alpha
+    /// premultiplied, until `drop_image`.
+    pub(crate) fn upload_image(
+        &mut self,
+        id: ImageId,
+        width: u32,
+        height: u32,
+        premultiplied: &[u8],
+    ) {
+        assert_eq!(premultiplied.len(), (width * height * 4) as usize);
         let gl = &self.gl;
 
         // SAFETY: the texture is made here, and `premultiplied` holds
@@ -672,15 +673,12 @@ impl Painter {
                 0,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&premultiplied)),
+                glow::PixelUnpackData::Slice(Some(premultiplied)),
             );
             gl.active_texture(glow::TEXTURE0);
             texture
         };
-        let id = ImageId(self.next_image);
-        self.next_image += 1;
         self.images.insert(id, texture);
-        id
     }
 
     pub fn drop_image(&mut self, image: ImageId) {
@@ -695,6 +693,24 @@ impl Painter {
     pub fn reset_glyphs(&mut self) {
         self.atlas.clear();
     }
+}
+
+/// Straight-alpha RGBA bytes with each colour multiplied by its alpha.
+pub(crate) fn premultiply(rgba: &[u8]) -> Vec<u8> {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| {
+            let alpha = pixel[3] as u32;
+            let channel = |value: u8| ((value as u32 * alpha + 127) / 255) as u8;
+            [
+                channel(pixel[0]),
+                channel(pixel[1]),
+                channel(pixel[2]),
+                pixel[3],
+            ]
+        })
+        .collect()
 }
 
 /// Sends the atlas's new rows to the bound texture, or the whole atlas

@@ -2,6 +2,7 @@
 
 mod app;
 mod grid;
+mod image;
 mod input;
 mod paint;
 mod panes;
@@ -14,6 +15,7 @@ mod wayland;
 
 pub use app::{App, Error, Waker};
 pub use grid::{CellRect, Point, Rect, Size, scaled};
+pub use image::Image;
 pub use input::{Button, Chord, Cursor, Event, Key, KeyEvent, Modifier, Mods};
 pub use paint::Painter;
 pub use panes::{Axis, Boundary, ContentId, Direction, Drop, Node, Pane, PaneTree, Side, Tab};

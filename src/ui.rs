@@ -5,8 +5,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use crate::grid::{Point, Rect, Size};
+use crate::image::{Image, Images};
 use crate::input::{Chord, Cursor, Event, KeyEvent, Modifier, Mods};
-use crate::scene::{Face, Scene};
+use crate::scene::{Face, ImageId, Scene};
 use crate::theme::{Palette, Rgba, mix};
 
 mod chrome;
@@ -301,6 +302,9 @@ struct Node {
 
     /// The app-drawn pane this box shows.
     surface: Option<Shown>,
+
+    /// The image this box shows, and its size.
+    image: Option<(ImageId, Size)>,
 }
 
 impl Node {
@@ -330,6 +334,7 @@ impl Node {
             rect: Rect::default(),
             visible: Rect::default(),
             surface: None,
+            image: None,
         }
     }
 }
@@ -491,6 +496,7 @@ pub struct Ui {
     /// The title of the command that runs in this build.
     running: Option<String>,
     command_palette: Option<CommandPalette>,
+    images: Images,
 }
 
 impl Default for Ui {
@@ -538,6 +544,7 @@ impl Ui {
             chords: HashMap::new(),
             running: None,
             command_palette: None,
+            images: Images::default(),
         }
     }
 
@@ -879,6 +886,21 @@ impl Ui {
     /// Milliseconds since the app started, as of this frame.
     pub fn now_ms(&self) -> u64 {
         self.now_ms
+    }
+
+    /// Holds an image of `width` by `height` pixels, from straight-alpha
+    /// RGBA bytes, until the last clone of the `Image` drops.
+    ///
+    /// # Panics
+    ///
+    /// When `rgba` is not four bytes per pixel.
+    pub fn load_image(&mut self, width: u32, height: u32, rgba: &[u8]) -> Image {
+        self.images.load(width, height, rgba)
+    }
+
+    /// The images for the loop to upload to the painter and free.
+    pub(crate) fn images(&mut self) -> &mut Images {
+        &mut self.images
     }
 
     pub fn set_title(&mut self, title: &str) {

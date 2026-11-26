@@ -1,7 +1,8 @@
 use std::mem;
 
-use super::{Flow, Id, Length, Look, Signal, Spec, Ui};
-use crate::grid::{Point, scaled};
+use super::{Flow, Id, Length, Look, Signal, Spec, Ui, hash};
+use crate::grid::{Point, Size, scaled};
+use crate::image::Image;
 use crate::input::Key;
 use crate::scene::Face;
 use crate::theme::Palette;
@@ -217,6 +218,26 @@ impl Ui {
             height,
             ..Spec::default()
         });
+    }
+
+    /// A box that shows `image` at its own size, one image pixel per
+    /// screen pixel.
+    pub fn image(&mut self, image: &Image) -> Signal {
+        let seed = self.seeds.last().copied().unwrap_or(0);
+        let id = Id(hash(seed, ("image", image.id())).max(1));
+        let size = Size {
+            width: image.width() as i32,
+            height: image.height() as i32,
+        };
+        let index = self.push(&Spec {
+            id,
+            width: Length::Px(size.width),
+            height: Length::Px(size.height),
+            click: true,
+            ..Spec::default()
+        });
+        self.boxes[index].image = Some((image.id(), size));
+        self.signal(id)
     }
 
     pub fn label(&mut self, text: &str) {
@@ -646,7 +667,7 @@ mod tests {
     use super::super::test::{self, click, frame, frames, key, move_to, press};
     use super::super::*;
     use crate::input::{Event, Key};
-    use crate::scene::Shape;
+    use crate::scene::{Filter, Shape};
 
     const WINDOW: Size = Size {
         width: 400,
@@ -1073,5 +1094,95 @@ mod tests {
         assert_eq!(drawn(&frames[0], "Wrap").1, muted);
         assert_ne!(drawn(&frames[0], "live").1, muted);
         assert_eq!(frames[1].signal_of("Save").id, Id::NONE);
+    }
+
+    /// Where each image was drawn, from what part of it, in what order
+    /// with the clips around it.
+    fn images(frame: &test::Frame) -> Vec<(ImageId, Rect, Rect, Filter)> {
+        (frame.scene.shapes.iter())
+            .filter_map(|shape| match *shape {
+                Shape::Image {
+                    image,
+                    source,
+                    rect,
+                    filter,
+                } => Some((image, source, rect, filter)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_image_is_a_box_of_its_own_size_in_pixels_that_draws_the_whole_image_unscaled() {
+        let mut id = None;
+        let frame = frame(WINDOW, |ui| {
+            ui.column(|ui| {
+                ui.label("above");
+                let image = ui.load_image(33, 7, &[255; 33 * 7 * 4]);
+                id = Some(image.id());
+                ui.image(&image);
+            });
+        });
+        assert_eq!(
+            images(&frame),
+            [(
+                id.unwrap(),
+                rect(0, 0, 33, 7),
+                rect(0, 24, 33, 7),
+                Filter::Nearest
+            )]
+        );
+    }
+
+    #[test]
+    fn an_image_in_a_scroll_box_is_drawn_inside_the_scroll_box_clip() {
+        let scroll = Spec {
+            id: Id(7),
+            height: Length::Px(50),
+            width: Length::Px(100),
+            ..Spec::default()
+        };
+        let frame = frame(WINDOW, |ui| {
+            let image = ui.load_image(20, 30, &[0; 20 * 30 * 4]);
+            ui.scroll(scroll, |ui| {
+                ui.image(&image);
+                ui.keyed(1, |ui| {
+                    ui.image(&image);
+                });
+            });
+        });
+        let shapes = &frame.scene.shapes;
+        let scroll_rect = rect(0, 0, 100, 50);
+        let clip = (shapes.iter())
+            .position(|shape| matches!(shape, Shape::Clip { rect } if *rect == scroll_rect))
+            .unwrap();
+        let drawn: Vec<usize> = (shapes.iter().enumerate())
+            .filter(|(_, shape)| matches!(shape, Shape::Image { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        let unclip = (shapes.iter().enumerate().skip(drawn[1]))
+            .find(|(_, shape)| matches!(shape, Shape::Unclip))
+            .unwrap()
+            .0;
+        assert!(clip < drawn[0] && drawn[1] < unclip);
+        assert_eq!(images(&frame)[1].2, rect(0, 30, 20, 30));
+    }
+
+    #[test]
+    fn an_image_takes_the_pointer_and_reports_where_it_is() {
+        let mut image = None;
+        let mut at = None;
+        frames(
+            WINDOW,
+            vec![(0, Vec::new()), (10, vec![move_to((5.0, 30.0))])],
+            |ui| {
+                let image = image.get_or_insert_with(|| ui.load_image(10, 10, &[0; 400]));
+                ui.column(|ui| {
+                    ui.label("above");
+                    at = ui.image(image).at;
+                });
+            },
+        );
+        assert_eq!(at, Some((5.0, 6.0)));
     }
 }
