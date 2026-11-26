@@ -143,6 +143,8 @@ impl App {
                 metrics: metrics(&self.fonts),
                 now_ms: now,
                 events: self.window.take_events(),
+                clipboard: self.window.clipboard(),
+                primary: self.window.primary(),
             };
             let scene = self.ui.frame(input, &mut frame);
             painter.paint(&scene, size, &mut self.fonts);
@@ -154,6 +156,13 @@ impl App {
             if let Some(cursor) = requests.cursor {
                 self.window.set_cursor(cursor);
             }
+            if let Some(text) = requests.clipboard {
+                self.window.set_clipboard(text);
+            }
+            if let Some(text) = requests.primary {
+                self.window.set_primary(text);
+            }
+            self.window.set_text_input(requests.text_input);
             if requests.again {
                 self.window.request_frame();
             }

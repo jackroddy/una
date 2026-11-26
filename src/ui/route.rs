@@ -20,6 +20,13 @@ struct Hits {
     scrolled: (f64, f64),
 }
 
+/// A key press or a piece of text meant for the focused box.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) enum Typed {
+    Key(KeyEvent),
+    Text(String),
+}
+
 #[derive(Clone, Copy)]
 struct Click {
     id: Id,
@@ -49,8 +56,9 @@ pub(super) struct Route {
     pub mods: Mods,
     pub composing: String,
     hits: HashMap<Id, Hits>,
-    pub keys: Vec<KeyEvent>,
-    pub text: String,
+
+    /// The key presses and text for the focused box, in the order they came.
+    pub input: Vec<Typed>,
 
     /// The compositor asked the window to close in this build.
     pub close: bool,
@@ -112,15 +120,14 @@ impl Route {
     pub fn take(&mut self, events: &[Event], tree: &Tree) {
         self.hits.clear();
         self.pressed = Id::NONE;
-        self.keys.clear();
-        self.text.clear();
+        self.input.clear();
         self.close = false;
         for event in events {
             match event {
                 Event::Key(key) => self.key(key, tree),
                 Event::Text(text) => {
                     if self.focused(tree).is_some() {
-                        self.text.push_str(text);
+                        self.input.push(Typed::Text(text.clone()));
                     }
                 }
                 Event::Composing(text) => self.composing.clone_from(text),
@@ -233,14 +240,14 @@ impl Route {
         let types = plain && matches!(key.key, Key::Char(_) | Key::Space);
         if types && node.types {
             if let Some(text) = &key.text {
-                self.text.push_str(text);
+                self.input.push(Typed::Text(text.clone()));
             }
             return;
         }
         if matches!(key.key, Key::Enter | Key::Space) {
             self.hits.entry(self.focus).or_default().activated = true;
         }
-        self.keys.push(key.clone());
+        self.input.push(Typed::Key(key.clone()));
     }
 
     fn tab(&mut self, back: bool, tree: &Tree) {

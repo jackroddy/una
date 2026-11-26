@@ -11,6 +11,7 @@ use crate::theme::{Palette, Rgba, mix};
 
 mod chrome;
 mod draw;
+mod field;
 mod layout;
 mod route;
 mod scroll;
@@ -19,7 +20,8 @@ pub(crate) mod test;
 mod widgets;
 
 pub use chrome::{PanePart, PanesSignal};
-use route::Route;
+pub use field::FieldSignal;
+use route::{Route, Typed};
 pub use widgets::{ListSignal, Style, TabsSignal};
 
 /// The time `animate` takes to cover the range from 0 to 1.
@@ -216,6 +218,12 @@ pub struct FrameInput {
     /// Milliseconds since the app started.
     pub now_ms: u64,
     pub events: Vec<Event>,
+
+    /// The clipboard's text, as una last read it.
+    pub clipboard: Option<String>,
+
+    /// The primary selection's text, as una last read it.
+    pub primary: Option<String>,
 }
 
 /// What the frame wants from the window. The loop reads it after `end`.
@@ -230,6 +238,15 @@ pub struct Requests {
     /// Another frame is wanted at this time.
     pub wake_at: Option<u64>,
     pub close: bool,
+
+    /// Text to put on the clipboard.
+    pub clipboard: Option<String>,
+
+    /// Text to put on the primary selection.
+    pub primary: Option<String>,
+
+    /// An input method is wanted, with the caret at this rectangle.
+    pub text_input: Option<Rect>,
 }
 
 /// A set of boxes drawn above the ones below it, and hit before them.
@@ -412,6 +429,8 @@ pub struct Ui {
     metrics: Metrics,
     now_ms: u64,
     events: Vec<Event>,
+    clipboard: Option<String>,
+    primary: Option<String>,
 
     /// The number of builds begun, which stamps the state each touches.
     builds: u64,
@@ -464,6 +483,8 @@ impl Ui {
             },
             now_ms: 0,
             events: Vec::new(),
+            clipboard: None,
+            primary: None,
             builds: 0,
             boxes: Vec::new(),
             roots: [None; 4],
@@ -491,12 +512,15 @@ impl Ui {
         build(self);
         if twice {
             self.finish();
-            self.begin(FrameInput {
+            let input = FrameInput {
                 window,
                 metrics,
                 now_ms,
                 events: Vec::new(),
-            });
+                clipboard: self.clipboard.take(),
+                primary: self.primary.take(),
+            };
+            self.begin(input);
             build(self);
         }
         self.end()
@@ -509,6 +533,8 @@ impl Ui {
         self.metrics = input.metrics;
         self.now_ms = input.now_ms;
         self.events = input.events;
+        self.clipboard = input.clipboard;
+        self.primary = input.primary;
         self.builds += 1;
         self.asked_close.set(false);
         self.route.take(&self.events, &self.last);
@@ -751,7 +777,15 @@ impl Ui {
         if id == Id::NONE || id != self.route.focus {
             return Vec::new();
         }
-        std::mem::take(&mut self.route.keys)
+        let mut keys = Vec::new();
+        self.route.input.retain(|typed| match typed {
+            Typed::Key(key) => {
+                keys.push(key.clone());
+                false
+            }
+            Typed::Text(_) => true,
+        });
+        keys
     }
 
     /// The text typed or committed for the box with this id, if it has focus.
@@ -759,7 +793,24 @@ impl Ui {
         if id == Id::NONE || id != self.route.focus {
             return String::new();
         }
-        std::mem::take(&mut self.route.text)
+        let mut text = String::new();
+        self.route.input.retain(|typed| match typed {
+            Typed::Text(typed) => {
+                text.push_str(typed);
+                false
+            }
+            Typed::Key(_) => true,
+        });
+        text
+    }
+
+    /// The key presses and text for the box with this id, if it has focus,
+    /// in the order they came. They are removed, so nothing else sees them.
+    fn take_typed(&mut self, id: Id) -> Vec<Typed> {
+        if id == Id::NONE || id != self.route.focus {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.route.input)
     }
 
     /// The modifier keys held now.
@@ -807,6 +858,26 @@ impl Ui {
     /// Ends `App::run` after this frame.
     pub fn close(&mut self) {
         self.requests.close = true;
+    }
+
+    /// The clipboard's text, as una last read it.
+    pub fn clipboard(&self) -> Option<&str> {
+        self.clipboard.as_deref()
+    }
+
+    pub fn set_clipboard(&mut self, text: &str) {
+        self.clipboard = Some(text.to_string());
+        self.requests.clipboard = Some(text.to_string());
+    }
+
+    /// The primary selection's text, as una last read it.
+    pub fn primary(&self) -> Option<&str> {
+        self.primary.as_deref()
+    }
+
+    pub fn set_primary(&mut self, text: &str) {
+        self.primary = Some(text.to_string());
+        self.requests.primary = Some(text.to_string());
     }
 
     pub fn take_requests(&mut self) -> Requests {

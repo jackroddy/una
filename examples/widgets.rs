@@ -11,6 +11,8 @@ fn main() {
     let mut shown = 0;
     let mut selected = 0;
     let mut opened = None;
+    let mut name = String::new();
+    let mut entered = String::new();
     app.run(|ui| {
         ui.column(|ui| {
             ui.row(|ui| {
@@ -41,6 +43,20 @@ fn main() {
                     ui.button("Revert");
                 });
             });
+            ui.separator();
+            let id = ui.id("name");
+            let field = ui.field(id, &mut name, "type, paste or compose here");
+            if field.submitted {
+                entered = std::mem::take(&mut name);
+            }
+            if field.cancelled {
+                name.clear();
+            }
+            let entered_text = match entered.as_str() {
+                "" => "Enter keeps the text, Escape clears it".to_string(),
+                text => format!("entered {text:?}"),
+            };
+            ui.label(&entered_text);
             ui.separator();
             let id = ui.id("tabs");
             if let Some(closed) = ui.tabs(id, &tabs, &mut shown, true).closed {

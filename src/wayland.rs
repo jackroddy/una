@@ -38,6 +38,12 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use xkbcommon::xkb;
 
+mod selection;
+mod text_input;
+
+use selection::Selections;
+use text_input::TextInput;
+
 use crate::app::Error;
 use crate::grid::Rect;
 use crate::input::{Button, Cursor, Event, Key, KeyEvent, Mods};
@@ -104,6 +110,8 @@ pub(crate) struct Window {
 
     /// The pointer's shape, set again each time the pointer enters.
     cursor: Cursor,
+    selections: Selections,
+    text_input: TextInput,
 }
 
 impl Window {
@@ -141,6 +149,8 @@ impl Window {
         window.set_app_id(app_id);
         window.commit();
 
+        let selections = Selections::bind(&globals, &queue);
+        let text_input = TextInput::bind(&globals, &queue);
         let gl = Gl::new(&connection)?;
         Ok(Window {
             gl,
@@ -169,6 +179,8 @@ impl Window {
             pointer: None,
             held: Held::default(),
             cursor: Cursor::Default,
+            selections,
+            text_input,
         })
     }
 
@@ -229,6 +241,24 @@ impl Window {
         std::mem::take(&mut self.events)
     }
 
+    /// The clipboard's text, as una last read or set it.
+    pub(crate) fn clipboard(&self) -> Option<String> {
+        self.selections.clipboard()
+    }
+
+    /// The primary selection's text, as una last read or set it.
+    pub(crate) fn primary(&self) -> Option<String> {
+        self.selections.primary()
+    }
+
+    pub(crate) fn set_clipboard(&mut self, text: String) {
+        self.selections.set_clipboard(&self.queue, text);
+    }
+
+    pub(crate) fn set_primary(&mut self, text: String) {
+        self.selections.set_primary(&self.queue, text);
+    }
+
     pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
         if cursor != self.cursor {
             self.cursor = cursor;
@@ -275,18 +305,8 @@ impl Window {
         for hole in holes {
             // grown outward to whole logical units, so the region never
             // covers a clear pixel
-            let left = (hole.x as i64 * ONE as i64).div_euclid(self.scale as i64);
-            let top = (hole.y as i64 * ONE as i64).div_euclid(self.scale as i64);
-            let right = (hole.right() as i64 * ONE as i64 + self.scale as i64 - 1)
-                .div_euclid(self.scale as i64);
-            let bottom = (hole.bottom() as i64 * ONE as i64 + self.scale as i64 - 1)
-                .div_euclid(self.scale as i64);
-            region.subtract(
-                left as i32,
-                top as i32,
-                (right - left) as i32,
-                (bottom - top) as i32,
-            );
+            let hole = logical(hole, self.scale);
+            region.subtract(hole.x, hole.y, hole.width, hole.height);
         }
         self.window
             .wl_surface()
@@ -310,6 +330,21 @@ impl Window {
 /// `wp_fractional_scale_v1` asks.
 fn physical(logical: u32, scale: u32) -> u32 {
     (logical * scale + ONE / 2) / ONE
+}
+
+/// A rectangle in pixels, in logical units at `scale` 120ths, grown
+/// outward to whole units.
+fn logical(rect: Rect, scale: u32) -> Rect {
+    let scale = scale as i64;
+    let down = |px: i32| (px as i64 * ONE as i64).div_euclid(scale) as i32;
+    let up = |px: i32| (px as i64 * ONE as i64 + scale - 1).div_euclid(scale) as i32;
+    let (left, top) = (down(rect.x), down(rect.y));
+    Rect {
+        x: left,
+        y: top,
+        width: up(rect.right()) - left,
+        height: up(rect.bottom()) - top,
+    }
 }
 
 /// A position in logical units at `scale` 120ths, in pixels.
@@ -673,6 +708,10 @@ impl SeatHandler for Window {
         seat: WlSeat,
         capability: Capability,
     ) {
+        if capability == Capability::Keyboard {
+            self.selections.add_seat(queue, &seat);
+            self.text_input.add_seat(queue, &seat);
+        }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = (self.seats)
                 .get_keyboard_with_repeat(
@@ -725,10 +764,11 @@ impl KeyboardHandler for Window {
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
         _: &WlSurface,
-        _: u32,
+        serial: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
+        self.selections.serial = Some(serial);
         self.push(Event::Focus(true));
     }
 
@@ -749,9 +789,10 @@ impl KeyboardHandler for Window {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
-        _: u32,
+        serial: u32,
         event: keyboard::KeyEvent,
     ) {
+        self.selections.serial = Some(serial);
         self.push_key(event, true, false);
     }
 
@@ -846,8 +887,11 @@ impl PointerHandler for Window {
                     self.push(Event::PointerMoved { at });
                 }
                 PointerEventKind::Press {
-                    time, button: code, ..
+                    time,
+                    button: code,
+                    serial,
                 } => {
+                    self.selections.serial = Some(serial);
                     let event = self.held.button(button(code), true, time);
                     self.push(event);
                 }
@@ -915,6 +959,24 @@ mod tests {
         assert_eq!(physical(33, 150), 41);
         assert_eq!(physical(1, 180), 2);
         assert_eq!(physical(640, ONE), 640);
+    }
+
+    #[test]
+    fn a_rectangle_in_pixels_becomes_logical_units_grown_outward() {
+        let caret = Rect {
+            x: 15,
+            y: 31,
+            width: 2,
+            height: 20,
+        };
+        assert_eq!(logical(caret, ONE), caret);
+        let halved = Rect {
+            x: 7,
+            y: 15,
+            width: 2,
+            height: 11,
+        };
+        assert_eq!(logical(caret, 240), halved);
     }
 
     #[test]

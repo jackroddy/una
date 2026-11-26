@@ -43,6 +43,10 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - The pane bar. Once the pane modifier has been held for 50 milliseconds, each pane shows a bar with its name, the app's own buttons, and zoom and close buttons. `Ui::set_pane_modifier` overrides the modifier from the settings. `PanesSignal` holds the pane whose close button was clicked and whether the tree changed shape.
 - Moving a pane. A drag on a pane's name, or on the pane with the modifier held, moves it. While it moves, the pane under the pointer shows five drop zones. An edge of the area shows a strip while the pointer is on it. A box with the pane's name follows the pointer.
 - `examples/panes.rs`, three panes that can be resized, moved, zoomed and closed.
+- `Ui::field`, a one-line text field that edits a `String` the app owns. Typing inserts at the caret. Backspace, Delete, the arrow keys, Home and End work as in any text field, and with Ctrl the arrows, Backspace and Delete work by word. Shift with a movement key selects, and Ctrl+A selects all. Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste. A click places the caret, a double click selects a word, and a drag selects. The caret steps over a wide character in one move. Text longer than the box scrolls sideways, and the hint shows greyed while the text is empty. `FieldSignal` holds whether the text changed and whether Enter or Escape was pressed.
+- The clipboard and the primary selection. una reads the text another app offers as soon as it is offered and keeps it. `Ui::clipboard` and `Ui::primary` return that text, and `Ui::set_clipboard` and `Ui::set_primary` put text on each. Selecting text in a field sets the primary selection, and a middle click on a field pastes it. `FrameInput` gains `clipboard` and `primary`, and `Requests` gains `clipboard`, `primary` and `text_input`.
+- Input methods, through `zwp_text_input_v3`. While a field has focus, una enables text input and tells the compositor where the caret is. A field shows text being composed underlined at the caret.
+- `examples/widgets.rs` shows a field.
 
 ## [0.1.0] - 2026-11-26
 

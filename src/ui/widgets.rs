@@ -636,7 +636,7 @@ impl Ui {
     }
 
     /// The width of a drawn line.
-    fn line(&self) -> i32 {
+    pub(super) fn line(&self) -> i32 {
         (self.metrics.cell(self.style.face).width / 8).max(1)
     }
 }

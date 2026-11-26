@@ -72,16 +72,31 @@ pub fn frame(window: Size, build: impl FnOnce(&mut Ui)) -> Frame {
 pub fn frames(
     window: Size,
     steps: Vec<(u64, Vec<Event>)>,
+    build: impl FnMut(&mut Ui),
+) -> Vec<Frame> {
+    frames_with_selections(window, [None, None], steps, build)
+}
+
+/// `frames`, with the clipboard and the primary selection holding
+/// `selections` at first. Text a frame puts on either is there in the
+/// next frame, as the window keeps it.
+pub fn frames_with_selections(
+    window: Size,
+    selections: [Option<&str>; 2],
+    steps: Vec<(u64, Vec<Event>)>,
     mut build: impl FnMut(&mut Ui),
 ) -> Vec<Frame> {
     let mut ui = Ui::new();
     let mut frames = Vec::new();
+    let [mut clipboard, mut primary] = selections.map(|text| text.map(str::to_string));
     for (now_ms, events) in steps {
         let input = FrameInput {
             window,
             metrics: metrics(),
             now_ms,
             events,
+            clipboard: clipboard.clone(),
+            primary: primary.clone(),
         };
         let mut signals = None;
         let scene = ui.frame(input, |ui| {
@@ -98,9 +113,16 @@ pub fn frames(
         let boxes = (ui.last.boxes.iter())
             .map(|node| (node.text.clone(), node.rect))
             .collect();
+        let requests = ui.take_requests();
+        if let Some(text) = &requests.clipboard {
+            clipboard = Some(text.clone());
+        }
+        if let Some(text) = &requests.primary {
+            primary = Some(text.clone());
+        }
         frames.push(Frame {
             scene,
-            requests: ui.take_requests(),
+            requests,
             boxes,
             signals: signals.unwrap(),
         });

@@ -20,6 +20,6 @@ pub use scene::{Face, Filter, ImageId, Scene, Shape};
 pub use text::{Font, Fonts, Glyph, columns, fit, tail};
 pub use theme::{Palette, Rgba, SHADOW, Settings, Theme, mix};
 pub use ui::{
-    Align, Flow, FrameInput, Id, Layer, Length, ListSignal, Look, Metrics, PanePart, PanesSignal,
-    Requests, RowsSignal, Signal, Spec, Style, TabsSignal, Ui,
+    Align, FieldSignal, Flow, FrameInput, Id, Layer, Length, ListSignal, Look, Metrics, PanePart,
+    PanesSignal, Requests, RowsSignal, Signal, Spec, Style, TabsSignal, Ui,
 };
