@@ -66,6 +66,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `examples/widgets.rs` declares four commands and has a button that opens the palette.
 - A menu or a dialog larger than the window is cut off at the window's edge and scrolls.
 - `examples/widgets.rs` shows a menu button, a right-click menu, a dropdown, a dialog and tooltips.
+- `examples/gallery.rs`, one window that uses the parts of una together. A top bar with a menu, buttons and toggles sits above three panes. One pane holds a list of 100,000 rows, a field and a dropdown. In the second, a worker thread draws the Mandelbrot set. A drag pans it and the wheel zooms it. The third lists the window's events. Each action has a command in the palette. A dialog asks before the window closes.
 
 ## [0.1.0] - 2026-11-26
 
