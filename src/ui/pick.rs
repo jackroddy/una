@@ -8,7 +8,7 @@ use crate::grid::{Point, Rect, Size};
 use crate::input::Cursor;
 use crate::picker::{
     AGE, Columns, ICON, Mode, NAME, PickFile, Picked, SIZE, SLOT, Slot, SlotKind, age_text,
-    ancestors, collapsed, contents, header, prompt_name, shown, size_text, slots,
+    ancestors, collapsed, contents, header, shown, size_text, slots,
 };
 use crate::scene::Face;
 use crate::text::{columns, fit};
@@ -16,8 +16,8 @@ use crate::theme::Rgba;
 
 mod picking;
 
+use picking::Click;
 pub(super) use picking::Picking;
-use picking::{Click, Said};
 
 /// The box's grid, in cells of the menu face, before it shrinks to fit
 /// the window.
@@ -30,18 +30,14 @@ const BAR_ROW: usize = 0;
 /// The row the rule under the path bar runs across the middle of.
 const RULE_ROW: usize = BAR_ROW + 1;
 
-/// The shell's first row, after the rule's row.
-const SHELL_TOP: usize = RULE_ROW + 1;
+/// The row of the prompt and the line being typed.
+const PROMPT_ROW: usize = RULE_ROW + 1;
 
-/// The scrollback's rows, with the line being typed on the last.
-const SHELL_ROWS: usize = 5;
+/// The row of an error, a question or the filters.
+const MESSAGE_ROW: usize = PROMPT_ROW + 1;
 
-/// The row of the filters, after the shell and a blank row.
-const HEADER_ROW: usize = SHELL_TOP + SHELL_ROWS + 1;
-
-/// The rows the open bar's lists take, from the shell's first row down
-/// to the header.
-const LIST_ROWS: usize = HEADER_ROW - SHELL_TOP;
+/// The first row of the entries, which take every row after it.
+const ENTRY_TOP: usize = MESSAGE_ROW + 1;
 
 /// How long the open bar's lists take to slide down or up.
 const SLIDE_MS: f32 = 80.0;
@@ -226,7 +222,8 @@ impl Ui {
                     ui.picker_shell(id, picking, grid, colors);
                     ui.picker_entries(id, picking, grid, colors, &mut clicks);
 
-                    // last, so the lists cover the shell and take its clicks
+                    // last, so the lists cover the shell and the entries and take
+                    // their clicks
                     ui.bar_lists(picking, grid, colors, fill, &mut clicks);
                 });
             });
@@ -277,90 +274,37 @@ impl Ui {
         });
     }
 
-    /// The scrollback, then the line being typed with its caret.
+    /// The prompt with the line being typed, and the message line under
+    /// it: the open question, the last command's error, or the filters.
     fn picker_shell(&mut self, id: Id, picking: &Picking, grid: Grid, colors: Colors) {
-        let shown = picking.said.len().min(SHELL_ROWS - 1);
-        let first = picking.said.len() - shown;
-        let live = SHELL_TOP + SHELL_ROWS - 1;
-        for (index, said) in picking.said[first..].iter().enumerate() {
-            let row = live - shown + index;
-            match said {
-                Said::Command {
-                    prompt,
-                    failed,
-                    text,
-                } => {
-                    let start = self.prompt(row, prompt, *failed, grid, colors.light, colors);
-                    let at = grid.at(start, row);
-                    self.cell_text(at, grid.columns - start, text, Face::Menu, colors.light);
-                }
-                Said::Error(text) => self.cell_text(
-                    grid.at(0, row),
-                    grid.columns,
-                    text,
-                    Face::Menu,
-                    colors.muted,
-                ),
-                Said::Asked(text) => self.cell_text(
-                    grid.at(0, row),
-                    grid.columns,
-                    text,
-                    Face::Menu,
-                    colors.light,
-                ),
-            }
+        self.live_line(id, picking, grid, colors);
+        let at = grid.at(0, MESSAGE_ROW);
+        if let Some(confirm) = &picking.confirm {
+            let question = confirm.question(picking.home.as_deref());
+            self.cell_text(at, grid.columns, &question, Face::Menu, colors.foreground);
+        } else if let Some(error) = &picking.error {
+            self.cell_text(at, grid.columns, error, Face::Menu, colors.muted);
+        } else {
+            self.filters(&header(&picking.ls, &picking.typed()), grid, colors);
         }
-        self.live_line(id, picking, live, grid, colors);
     }
 
-    /// A prompt on `row`: the folder's name and its mark. Returns the
-    /// column the command starts at.
-    fn prompt(
-        &mut self,
-        row: usize,
-        name: &str,
-        failed: bool,
-        grid: Grid,
-        color: Rgba,
-        colors: Colors,
-    ) -> usize {
-        let width = columns(name);
-        self.cell_text(grid.at(0, row), width, name, Face::Menu, color);
-        let mark = if failed { FAILED } else { PROMPT };
-        self.cell_text(
-            grid.at(width + 1, row),
-            1,
-            mark,
-            Face::MenuBold,
-            colors.cyan,
-        );
-        (width + 3).min(grid.columns)
-    }
-
-    /// The line being typed, or the open confirmation, on `row`, scrolled
-    /// to keep the caret in view.
-    fn live_line(&mut self, id: Id, picking: &Picking, row: usize, grid: Grid, colors: Colors) {
+    /// The prompt's mark, then the line being typed, scrolled to keep the
+    /// caret in view.
+    fn live_line(&mut self, id: Id, picking: &Picking, grid: Grid, colors: Colors) {
+        let row = PROMPT_ROW;
+        let mark = if picking.failed { FAILED } else { PROMPT };
+        self.cell_text(grid.at(0, row), 1, mark, Face::MenuBold, colors.cyan);
+        let start = columns(mark) + 1;
         let composing = self.composing(id).unwrap_or_default().to_string();
-        let (start, text, caret) = match &picking.confirm {
-            Some(confirm) => {
-                let question = format!("{} ", confirm.question(picking.home.as_deref()));
-                let caret = question.len();
-                (0, question, caret)
-            }
-            None => {
-                let home = picking.home.as_deref();
-                let name = prompt_name(&picking.current, home);
-                let fg = colors.foreground;
-                let start = self.prompt(row, &name, picking.failed, grid, fg, colors);
-                let line = &picking.line;
-                let text = [
-                    &line.text[..line.caret],
-                    &composing,
-                    &line.text[line.caret..],
-                ];
-                (start, text.concat(), line.caret + composing.len())
-            }
-        };
+        let line = &picking.line;
+        let text = [
+            &line.text[..line.caret],
+            &composing,
+            &line.text[line.caret..],
+        ]
+        .concat();
+        let caret = line.caret + composing.len();
         let room = grid.columns - start;
         let caret_column = columns(&text[..caret]);
         let scroll = (caret_column + 1).saturating_sub(room);
@@ -401,7 +345,7 @@ impl Ui {
                 ..caret_rect
             });
         }
-        if picking.line.mode == Mode::Normal && picking.confirm.is_none() {
+        if picking.line.mode == Mode::Normal {
             self.leaf(Spec {
                 width: Length::Px(cell.width),
                 height: Length::Px(cell.height),
@@ -535,8 +479,9 @@ impl Ui {
     }
 
     /// The open bar's lists, one under each slot, sliding down over the
-    /// shell while the bar opens and back up while it closes. They lie on
-    /// a band of the box's `fill`, so the shell does not show past them.
+    /// shell and the top of the entries to half the box while the bar
+    /// opens, and back up while it closes. They lie on a band of the
+    /// box's `fill`, so nothing under them shows past them.
     fn bar_lists(
         &mut self,
         picking: &Picking,
@@ -552,20 +497,26 @@ impl Ui {
             return;
         }
         let cell = grid.cell;
-        let band = LIST_ROWS as i32 * cell.height;
+        let rows = list_rows(grid);
+        let band = rows as i32 * cell.height;
         let height = (band as f32 * open).round() as i32;
 
         // half a cell wider each side, so a list's frame can sit half a
         // cell left of its slot
         let width = (grid.columns + 1) as i32 * cell.width;
+        // the band takes the clicks and the wheel, so the entries it
+        // covers take neither
         let spec = Spec {
+            id: Id(hash(picking.id.0, "bar band").max(1)),
             width: Length::Px(width),
             height: Length::Px(height),
             float: Some(Point {
                 x: -cell.width / 2,
-                y: grid.at(0, SHELL_TOP).y,
+                y: grid.at(0, PROMPT_ROW).y,
             }),
             clip: true,
+            click: true,
+            scroll: true,
             look: Look {
                 fill: Some(fill),
                 ..Look::default()
@@ -611,8 +562,8 @@ impl Ui {
         colors: Colors,
         clicks: &mut Vec<Click>,
     ) {
-        let cell = grid.cell;
-        let band = LIST_ROWS as i32 * cell.height;
+        let (cell, rows) = (grid.cell, list_rows(grid));
+        let band = rows as i32 * cell.height;
         let left = slot.column as i32 * cell.width;
         self.leaf(Spec {
             width: Length::Px(SLOT as i32 * cell.width),
@@ -664,7 +615,7 @@ impl Ui {
                 }
             })
             .visible;
-        if count > LIST_ROWS {
+        if count > rows {
             let inset = cell.height / 6;
             let track = Rect {
                 x: x + (SLOT - 1) as i32 * cell.width,
@@ -673,7 +624,7 @@ impl Ui {
                 height: band - 2 * inset,
             };
             let fill = colors.dark_background;
-            self.rows_bar(track, visible.start, LIST_ROWS, count, fill, colors.muted);
+            self.rows_bar(track, visible.start, rows, count, fill, colors.muted);
         }
     }
 
@@ -716,8 +667,8 @@ impl Ui {
         signal.clicked
     }
 
-    /// The filters' header, then the entries of the folder in view in
-    /// columns, or the error that stopped its listing.
+    /// The entries of the folder in view in columns, or the error that
+    /// stopped its listing.
     fn picker_entries(
         &mut self,
         id: Id,
@@ -727,9 +678,7 @@ impl Ui {
         clicks: &mut Vec<Click>,
     ) {
         let typed = picking.typed();
-        self.entries_header(&header(&picking.ls, &typed), grid, colors);
-
-        let top = HEADER_ROW + 1;
+        let top = ENTRY_TOP;
         let rows = grid.rows.saturating_sub(top).max(1);
         let view = picking.view();
         if let Some(error) = picking.folder(&view).and_then(|folder| folder.error()) {
@@ -817,8 +766,9 @@ impl Ui {
         }
     }
 
-    /// The filters over the entries, with the words `ls` and `typed` dim.
-    fn entries_header(&mut self, filters: &str, grid: Grid, colors: Colors) {
+    /// The filters on the message line, with the words `ls` and `typed`
+    /// dim.
+    fn filters(&mut self, filters: &str, grid: Grid, colors: Colors) {
         let mut column = 0;
         for part in filters.split(' ') {
             let color = match part {
@@ -826,7 +776,7 @@ impl Ui {
                 _ => colors.light,
             };
             let width = columns(part);
-            let at = grid.at(column, HEADER_ROW);
+            let at = grid.at(column, MESSAGE_ROW);
             self.cell_text(at, width, part, Face::Menu, color);
             column += width + 1;
         }
@@ -911,6 +861,12 @@ impl Ui {
     }
 }
 
+/// The rows the open bar's lists take, from the prompt's row down to
+/// half the box.
+fn list_rows(grid: Grid) -> usize {
+    (grid.rows / 2).saturating_sub(PROMPT_ROW).max(1)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -933,12 +889,6 @@ mod tests {
     // with 26 pixels each side and 16 above and below: 1012 by 632,
     // centred at (94, 64), so the grid starts at (120, 80)
     const GRID: Point = Point { x: 120, y: 80 };
-
-    /// The first row of entries, under the header.
-    const ENTRY_ROW: usize = HEADER_ROW + 1;
-
-    /// The shell's last row, where the line is typed.
-    const LIVE_ROW: usize = SHELL_TOP + SHELL_ROWS - 1;
 
     /// A click on the path bar, right of the path.
     fn click_bar() -> Vec<Event> {
@@ -1033,7 +983,7 @@ mod tests {
 
     /// The colour an entry's name `shown` was drawn in.
     fn color_of(frame: &Frame, shown: &str) -> Rgba {
-        let entries = GRID.y + ENTRY_ROW as i32 * 25;
+        let entries = GRID.y + ENTRY_TOP as i32 * 25;
         (frame.scene.shapes.iter())
             .find_map(|shape| match shape {
                 Shape::Text {
@@ -1076,19 +1026,20 @@ mod tests {
         let dir = fixture("pick-save");
         let steps = vec![typed("a.pdf"), press(Key::Enter), typed("x"), typed("y")];
         let (frames, answers) = pick(&dir, PickMode::Save, None, steps);
-        let question = format!("overwrite {}? [y/N] ", dir.join("a.pdf").display());
-        assert!(frames[2].shows(&question));
-        assert!(frames[3].shows(&question));
+        let question = format!("overwrite {}? [y/N]", dir.join("a.pdf").display());
+        assert!(on_row(&frames[2], &question, MESSAGE_ROW).is_some());
+        assert!(on_row(&frames[3], &question, MESSAGE_ROW).is_some());
         assert_eq!(answers, chosen(&[dir.join("a.pdf")]));
     }
 
     #[test]
-    fn in_save_no_to_a_new_file_leaves_the_question_and_reply_in_the_scrollback() {
+    fn in_save_a_new_file_asks_on_the_message_line_until_it_is_answered() {
         let dir = fixture("pick-create");
         let steps = vec![typed("new.pdf"), press(Key::Enter), typed("n")];
         let (frames, answers) = pick(&dir, PickMode::Save, None, steps);
-        let asked = format!("create {}? [y/N] n", dir.join("new.pdf").display());
-        assert!(frames[3].shows(&asked));
+        let asked = format!("create {}? [y/N]", dir.join("new.pdf").display());
+        assert!(on_row(&frames[2], &asked, MESSAGE_ROW).is_some());
+        assert!(!frames[3].shows(&asked));
         assert!(answers.is_empty());
     }
 
@@ -1126,24 +1077,24 @@ mod tests {
         assert_eq!(color_of(&frames[5], "chapter10.pdf"), palette.accent);
         assert_eq!(color_of(&frames[6], "chapter2.pdf"), palette.accent);
 
-        // other.txt is filtered out by the prefix, which the header names
+        // other.txt is filtered out by the prefix, which the message line names
         assert!(!frames[4].shows("other.txt"));
         assert!(frames[4].shows("Chapter"));
     }
 
     #[test]
-    fn a_click_on_a_folder_runs_cd_in_the_scrollback_and_a_click_on_a_file_chooses_it() {
+    fn a_click_on_a_folder_runs_cd_and_a_click_on_a_file_chooses_it() {
         let dir = fixture("pick-click");
         fs::write(dir.join("drafts/plan.txt"), "").unwrap();
 
-        // the entries' row is the 14th, and drafts/ is first
+        // drafts/ is the first entry
         let (frames, answers) = pick(
             &dir,
             PickMode::Open,
             None,
-            vec![click(cell(3, ENTRY_ROW), 1), click(cell(3, ENTRY_ROW), 900)],
+            vec![click(cell(3, ENTRY_TOP), 1), click(cell(3, ENTRY_TOP), 900)],
         );
-        assert!(frames[1].shows("cd drafts"));
+        assert!(on_row(&frames[1], "drafts", BAR_ROW).is_some());
         assert!(frames[1].shows("plan.txt"));
         assert_eq!(answers, chosen(&[dir.join("drafts/plan.txt")]));
     }
@@ -1164,7 +1115,7 @@ mod tests {
         ];
         let (frames, _) = pick(&dir, PickMode::Open, None, steps);
         let live = |frame: &Frame, text: &str| {
-            (frame.rects_of(text).iter()).any(|rect| rect.y == GRID.y + LIVE_ROW as i32 * 25)
+            (frame.rects_of(text).iter()).any(|rect| rect.y == GRID.y + PROMPT_ROW as i32 * 25)
         };
         assert!(live(&frames[5], "l"));
 
@@ -1247,13 +1198,7 @@ mod tests {
         assert_eq!(kept.history, ["cd drafts"]);
 
         let (frames, _) = pick(&dir, PickMode::Open, Some(memory), vec![]);
-        let prompt = GRID.y + LIVE_ROW as i32 * 25;
-        let drafts = frames[0].rects_of("drafts");
-        assert!(
-            drafts
-                .iter()
-                .any(|rect| rect.x == GRID.x && rect.y == prompt)
-        );
+        assert!(on_row(&frames[0], "drafts", BAR_ROW).is_some());
     }
 
     /// The frames of an `Open` picker in `dir`, one for each window size,
@@ -1305,32 +1250,32 @@ mod tests {
     }
 
     #[test]
-    fn the_entries_fill_the_rows_under_the_header_and_scroll_past_them() {
-        // 24 rows leave 15 for the entries under the header
-        let dir = chapters("pick-rows-fit", 60);
+    fn the_entries_fill_every_row_below_the_message_line_and_scroll_past_them() {
+        // 24 rows leave 20 for the entries under the message line
+        let dir = chapters("pick-rows-fit", 80);
         let bottom = GRID.y + 24 * 25;
         let frame = &sized(&dir, &[WINDOW])[0];
-        assert_eq!(rows_shown(frame, 15, bottom), 15);
+        assert_eq!(rows_shown(frame, 20, bottom), 20);
         assert!(!thumb(frame, GRID.x + 960));
 
-        // 80 names need 20 rows, so 15 show and a scroll bar with them
-        let dir = chapters("pick-rows-more", 80);
+        // 100 names need 25 rows, so 20 show and a scroll bar with them
+        let dir = chapters("pick-rows-more", 100);
         let frame = &sized(&dir, &[WINDOW])[0];
-        assert_eq!(rows_shown(frame, 20, bottom), 15);
+        assert_eq!(rows_shown(frame, 25, bottom), 20);
         assert!(thumb(frame, GRID.x + 960));
     }
 
     #[test]
     fn a_box_shrunk_to_fit_the_window_shows_the_rows_it_has_room_for() {
-        // 560 - 64 pixels hold 19 rows of 25, leaving 10 for the
+        // 560 - 64 pixels hold 19 rows of 25, leaving 15 for the
         // entries; the box is 507 high, so the grid starts at 26 + 16
         let small = Size {
             width: 1200,
             height: 560,
         };
-        let dir = chapters("pick-rows-small", 60);
+        let dir = chapters("pick-rows-small", 80);
         let frame = &sized(&dir, &[small, small])[1];
-        assert_eq!(rows_shown(frame, 15, 42 + 19 * 25), 10);
+        assert_eq!(rows_shown(frame, 20, 42 + 19 * 25), 15);
         assert!(thumb(frame, GRID.x + 960));
     }
 
@@ -1340,11 +1285,11 @@ mod tests {
             width: 1200,
             height: 480,
         };
-        let dir = chapters("pick-rows-grow", 44);
-        // 16 rows at 480, 7 of them for the entries, in a grid from 40
+        let dir = chapters("pick-rows-grow", 64);
+        // 16 rows at 480, 12 of them for the entries, in a grid from 40
         let frames = sized(&dir, &[small, small, WINDOW]);
-        assert_eq!(rows_shown(&frames[1], 11, 40 + 16 * 25), 7);
-        assert_eq!(rows_shown(&frames[2], 11, GRID.y + 24 * 25), 11);
+        assert_eq!(rows_shown(&frames[1], 16, 40 + 16 * 25), 12);
+        assert_eq!(rows_shown(&frames[2], 16, GRID.y + 24 * 25), 16);
     }
 
     /// A home folder holding `notes` with `a.pdf`, `b.txt` and a folder
@@ -1377,7 +1322,7 @@ mod tests {
     }
 
     fn entries_shown(frame: &Frame, names: &[&str]) -> Vec<bool> {
-        let top = GRID.y + ENTRY_ROW as i32 * 25;
+        let top = GRID.y + ENTRY_TOP as i32 * 25;
         (names.iter())
             .map(|name| (frame.rects_of(name).iter()).any(|rect| rect.y >= top))
             .collect()
@@ -1397,12 +1342,11 @@ mod tests {
     }
 
     #[test]
-    fn a_tilde_and_a_slash_show_the_home_folder_and_the_prompt_keeps_the_current_one() {
+    fn a_tilde_and_a_slash_show_the_home_folder() {
         let home = home("pick-view-tilde");
         let frame = after_typing(&home, "notes", &[], "~/");
         assert_eq!(entries_shown(&frame, &HOME_NAMES), [true; 4]);
         assert_eq!(entries_shown(&frame, &["a.pdf"]), [false]);
-        assert_eq!(frame.rect_of("notes").y, GRID.y + LIVE_ROW as i32 * 25);
     }
 
     #[test]
@@ -1440,8 +1384,8 @@ mod tests {
         let dir = fixture("pick-hover");
         let palette = crate::theme::Palette::default();
         let steps = vec![
-            vec![test::move_to(cell(25, ENTRY_ROW))],
-            vec![test::move_to(cell(3, ENTRY_ROW))],
+            vec![test::move_to(cell(25, ENTRY_TOP))],
+            vec![test::move_to(cell(3, ENTRY_TOP))],
         ];
         let (frames, _) = pick(&dir, PickMode::Open, None, steps);
 
@@ -1459,7 +1403,7 @@ mod tests {
         let steps = vec![
             typed("n"),
             press(Key::Tab),
-            vec![test::move_to(cell(3, ENTRY_ROW))],
+            vec![test::move_to(cell(3, ENTRY_TOP))],
         ];
         let (frames, _) = pick(&dir, PickMode::Open, None, steps);
         let frame = &frames[3];
@@ -1629,7 +1573,7 @@ mod tests {
 
         // where x1 shows once the bar is open, the shell takes nothing
         let (frames, _) = pick(&here, PickMode::Open, None, vec![click_bar(), vec![]]);
-        let x1 = on_row(&frames[2], "x1", SHELL_TOP + 1).unwrap();
+        let x1 = on_row(&frames[2], "x1", PROMPT_ROW + 1).unwrap();
         let at = (x1.x as f64 + 6.0, x1.y as f64 + 12.0);
         let (frames, answers) = pick(&here, PickMode::Open, None, vec![click(at, 1), vec![]]);
         assert!(!frames[2].shows("x1"));
@@ -1639,7 +1583,7 @@ mod tests {
         let steps = vec![click(cell(3, BAR_ROW), 1), vec![]];
         let (frames, _) = pick(&here, PickMode::Open, None, steps);
         assert!(frames[2].shows("x1"));
-        assert!(!frames[2].shows("cd /tmp"));
+        assert!(on_row(&frames[2], "here", BAR_ROW).is_some());
     }
 
     #[test]
@@ -1650,7 +1594,7 @@ mod tests {
             Vec::new(),
             click_bar(),
             Vec::new(),
-            vec![test::move_to(cell(13, SHELL_TOP + 1))],
+            vec![test::move_to(cell(13, PROMPT_ROW + 1))],
         ];
         let (frames, _) = pick_in(&start, Some(&home), PickMode::Open, None, steps);
         let palette = crate::theme::Palette::default();
@@ -1664,23 +1608,23 @@ mod tests {
         // ~ lists notes, brighter, then projects cut to 7 cells; notes,
         // the current folder, lists its own contents
         let (light, bright) = (palette.light_foreground, palette.foreground);
-        let first = names(&frames[3], SHELL_TOP);
+        let first = names(&frames[3], PROMPT_ROW);
         assert_eq!(
             first,
             [(2, "notes".into(), bright), (12, "sub".into(), light)]
         );
-        let second = names(&frames[3], SHELL_TOP + 1);
+        let second = names(&frames[3], PROMPT_ROW + 1);
         assert_eq!(
             second,
             [(2, "projec…".into(), light), (12, "a.pdf".into(), light)]
         );
 
         // the name under the pointer turns to the accent, with no fill
-        let second = names(&frames[4], SHELL_TOP + 1);
+        let second = names(&frames[4], PROMPT_ROW + 1);
         assert_eq!(second[1], (12, "a.pdf".into(), palette.accent));
         let filled = (frames[4].scene.shapes.iter()).any(|shape| {
             matches!(shape, Shape::Rect { rect, color } | Shape::Rounded { rect, fill: color, .. }
-                if *color == palette.accent && rect.y == GRID.y + (SHELL_TOP as i32 + 1) * 25)
+                if *color == palette.accent && rect.y == GRID.y + (PROMPT_ROW as i32 + 1) * 25)
         });
         assert!(!filled);
 
@@ -1711,11 +1655,11 @@ mod tests {
             Vec::new(),
             click_bar(),
             Vec::new(),
-            wheel(cell(13, SHELL_TOP + 2), 1.0),
+            wheel(cell(13, PROMPT_ROW + 2), 1.0),
         ];
         let (frames, _) = pick_in(&many, Some(&home), PickMode::Open, None, steps);
         let first = |frame: &Frame, column: usize| {
-            (texts_on_row(frame, SHELL_TOP).into_iter())
+            (texts_on_row(frame, PROMPT_ROW).into_iter())
                 .find(|(x, ..)| *x == GRID.x + column as i32 * 12)
                 .map(|(_, text, _)| text)
                 .unwrap()
@@ -1732,40 +1676,41 @@ mod tests {
     }
 
     #[test]
-    fn the_open_lists_cover_the_whole_shell_and_never_the_entries() {
+    fn the_open_lists_cover_the_shell_and_the_entries_down_to_half_the_box() {
         let (here, _) = here("pick-cover");
-        fs::write(here.join("f.txt"), "").unwrap();
-        let steps = vec![
-            typed("ls"),
-            press(Key::Enter),
-            typed("ls"),
-            press(Key::Enter),
-            click_bar(),
-            Vec::new(),
-        ];
-        let (frames, _) = pick(&here, PickMode::Open, None, steps);
-        let (closed, open) = (&frames[4], &frames[6]);
-        for frame in [closed, open] {
-            assert_eq!(frame.rects_of("ls").len(), 2);
-            assert!(on_row(frame, "here", LIVE_ROW).is_some());
-            assert!(on_row(frame, "f.txt", ENTRY_ROW).is_some());
+        for name in ["f1.txt", "f2.txt", "f3.txt", "f4.txt"] {
+            fs::write(here.join(name), "").unwrap();
         }
 
-        // the lists lie on a band of the box's fill from the shell's
-        // first row down to the header, drawn after the shell
+        // f4.txt lies right of the 4 lists, on the band alone
+        let (frames, _) = pick(&here, PickMode::Open, None, vec![]);
+        let f4 = on_row(&frames[0], "f4.txt", ENTRY_TOP).unwrap();
+        assert!(f4.x > GRID.x + 40 * 12);
+        let at = (f4.x as f64 + 6.0, f4.y as f64 + 12.0);
+        let steps = vec![click_bar(), Vec::new(), click(at, 900), Vec::new()];
+        let (frames, answers) = pick(&here, PickMode::Open, None, steps);
+
+        // the lists lie on a band of the box's fill from the prompt's row
+        // down to row 12 of 24, drawn after the prompt and the entries
         let fill = crate::theme::Palette::default().dark_background;
-        let shapes = &open.scene.shapes;
+        let shapes = &frames[2].scene.shapes;
         let band = (shapes.iter()).position(|shape| {
             matches!(shape, Shape::Rect { rect, color } if *color == fill
-                && rect.y == GRID.y + SHELL_TOP as i32 * 25
-                && rect.bottom() == GRID.y + HEADER_ROW as i32 * 25
+                && rect.y == GRID.y + PROMPT_ROW as i32 * 25
+                && rect.bottom() == GRID.y + 12 * 25
                 && rect.x <= GRID.x && rect.right() >= GRID.x + 80 * 12)
         });
-        let prompt = (shapes.iter()).position(|shape| {
-            matches!(shape, Shape::Text { text, at, .. } if text == "here"
-                && at.y == GRID.y + LIVE_ROW as i32 * 25)
-        });
-        assert!(band.unwrap() > prompt.unwrap());
+        let drawn = |shown: &str, row: usize| {
+            (shapes.iter()).position(|shape| {
+                matches!(shape, Shape::Text { text, at, .. } if text == shown
+                    && at.y == GRID.y + row as i32 * 25)
+            })
+        };
+        assert!(band.unwrap() > drawn(PROMPT, PROMPT_ROW).unwrap());
+        assert!(band.unwrap() > drawn("f4.txt", ENTRY_TOP).unwrap());
+
+        // the band takes the click meant for the entry it covers
+        assert!(answers.is_empty());
     }
 
     #[test]
@@ -1794,7 +1739,7 @@ mod tests {
             (frame.scene.shapes.iter())
                 .find_map(|shape| match shape {
                     Shape::Rect { rect, color }
-                        if *color == fill && rect.y == GRID.y + SHELL_TOP as i32 * 25 =>
+                        if *color == fill && rect.y == GRID.y + PROMPT_ROW as i32 * 25 =>
                     {
                         Some(rect.height)
                     }
@@ -1803,7 +1748,8 @@ mod tests {
                 .unwrap_or(0)
         };
         let heights: Vec<i32> = frames.iter().map(band).collect();
-        let full = LIST_ROWS as i32 * 25;
+        // half the box's 24 rows, less the bar's and the rule's
+        let full = 10 * 25;
         assert!(
             heights.windows(2).all(|pair| pair[0] <= pair[1]),
             "{heights:?}"
@@ -1825,7 +1771,7 @@ mod tests {
         let row = bar_text(frame);
         assert!(row.starts_with("/…/󰉋b/"), "{row}");
         let column = |row: usize| {
-            (texts_on_row(frame, SHELL_TOP + row).into_iter())
+            (texts_on_row(frame, PROMPT_ROW + row).into_iter())
                 .find(|(x, ..)| *x == GRID.x + 12 * 12)
                 .map(|(_, text, _)| text)
         };
@@ -1842,19 +1788,18 @@ mod tests {
             Vec::new(),
             click_bar(),
             Vec::new(),
-            click(cell(3, SHELL_TOP + 1), 900),
+            click(cell(3, PROMPT_ROW + 1), 900),
             Vec::new(),
         ];
         let (frames, _) = pick_in(&start, Some(&home), PickMode::Open, None, steps);
-        assert!(frames[4].shows("cd ~/projects"));
-        assert!(on_row(&frames[5], "projects", LIVE_ROW).is_some());
+        assert_eq!(bar_text(&frames[5]), "~/projects");
         assert!(!frames[5].shows("projec…"));
 
         let steps = vec![
             Vec::new(),
             click_bar(),
             Vec::new(),
-            click(cell(13, SHELL_TOP + 1), 900),
+            click(cell(13, PROMPT_ROW + 1), 900),
         ];
         let (_, answers) = pick_in(&start, Some(&home), PickMode::Open, None, steps);
         assert_eq!(answers, chosen(&[start.join("a.pdf")]));
@@ -1913,5 +1858,37 @@ mod tests {
         assert_eq!(entries_shown(&frame, &["a.pdf", "sub/"]), [true, true]);
         assert_eq!(bar_text(&frame), "~/notes");
         assert_eq!(texts_on_row(&frame, BAR_ROW)[1].2, accent);
+    }
+
+    #[test]
+    fn the_prompt_is_a_bare_mark_and_a_cross_after_a_failed_command() {
+        let dir = fixture("pick-prompt");
+        let steps = vec![typed("cd nope"), press(Key::Enter), typed("l")];
+        let (frames, _) = pick(&dir, PickMode::Open, None, steps);
+        let palette = crate::theme::Palette::default();
+        let first = |frame: &Frame| texts_on_row(frame, PROMPT_ROW).remove(0);
+        assert_eq!(first(&frames[0]), (GRID.x, PROMPT.into(), palette.cyan));
+        assert_eq!(first(&frames[2]), (GRID.x, FAILED.into(), palette.cyan));
+        assert_eq!(first(&frames[3]), (GRID.x, FAILED.into(), palette.cyan));
+        let line = on_row(&frames[3], "l", PROMPT_ROW).unwrap();
+        assert_eq!(line.x, GRID.x + 2 * 12);
+    }
+
+    #[test]
+    fn an_error_shows_dim_on_the_message_line_until_the_next_key() {
+        let dir = fixture("pick-error");
+        let steps = vec![typed("ls *.pdf"), press(Key::Enter)];
+        let steps = [steps, vec![typed("cd nope"), press(Key::Enter), typed("l")]].concat();
+        let (frames, _) = pick(&dir, PickMode::Open, None, steps);
+        let palette = crate::theme::Palette::default();
+        let message = |frame: &Frame| texts_on_row(frame, MESSAGE_ROW);
+        let error = "cd: no such folder: nope".to_string();
+        assert_eq!(message(&frames[4]), [(GRID.x, error, palette.muted)]);
+
+        // the next key brings back the filters
+        let header: Vec<String> = (message(&frames[5]).into_iter())
+            .map(|(_, text, _)| text)
+            .collect();
+        assert_eq!(header, ["ls", "*.pdf", "typed", "l"]);
     }
 }

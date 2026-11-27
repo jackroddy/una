@@ -9,7 +9,7 @@ use crate::folder::{Entry, Folder};
 use crate::input::{Key, KeyEvent};
 use crate::picker::{
     Complete, Confirm, Line, Ls, Memory, Outcome, PickFile, PickMode, Picked, Recall, Typed,
-    ancestors, at, escape, folder, parse, prompt_name, reply, run, split, visible,
+    ancestors, at, escape, folder, parse, reply, run, split, visible,
 };
 
 /// The commands whose argument the view follows, besides a bare path.
@@ -38,7 +38,9 @@ pub(in crate::ui) struct Picking {
     /// The folder `cd -` goes back to.
     last: Option<PathBuf>,
     pub ls: Ls,
-    pub said: Vec<Said>,
+
+    /// The error the last command gave, shown until the next key.
+    pub error: Option<String>,
 
     /// The last command failed, so the prompt shows `✗`.
     pub failed: bool,
@@ -51,7 +53,7 @@ pub(in crate::ui) struct Picking {
     memory: Memory,
     memory_path: Option<PathBuf>,
 
-    /// The path bar is open in slots, with their lists over the shell.
+    /// The path bar is open in slots, with their lists over the shell and the entries.
     pub bar_open: bool,
 
     /// The entries scroll back to their first row in the next build.
@@ -59,19 +61,6 @@ pub(in crate::ui) struct Picking {
 
     /// The Tab candidate changed, and the entries scroll to show it.
     pub reveal: bool,
-}
-
-/// A line of the scrollback.
-pub(in crate::ui) enum Said {
-    Command {
-        prompt: String,
-        failed: bool,
-        text: String,
-    },
-    Error(String),
-
-    /// A confirmation with its reply.
-    Asked(String),
 }
 
 /// What a click on the path bar, its lists or the entries does.
@@ -114,7 +103,7 @@ impl Picking {
             current: start,
             last: None,
             ls: Ls::default(),
-            said: Vec::new(),
+            error: None,
             failed: false,
             line: Line::new(),
             complete: None,
@@ -179,11 +168,6 @@ impl Picking {
     /// history when `remember` is set.
     pub fn execute(&mut self, text: &str, remember: bool) -> Option<Picked> {
         let home = self.home.as_deref();
-        self.said.push(Said::Command {
-            prompt: prompt_name(&self.current, home),
-            failed: self.failed,
-            text: text.to_string(),
-        });
         if remember {
             self.memory.remember(text);
         }
@@ -217,7 +201,7 @@ impl Picking {
                 self.listings.insert(self.current.clone(), folder);
             }
             Outcome::Error(error) => {
-                self.said.push(Said::Error(error));
+                self.error = Some(error);
                 self.failed = true;
             }
         }
@@ -227,9 +211,6 @@ impl Picking {
     /// The reply to the open confirmation.
     fn answer(&mut self, yes: bool) -> Option<Picked> {
         let confirm = self.confirm.take()?;
-        let question = confirm.question(self.home.as_deref());
-        let typed = if yes { "y" } else { "n" };
-        self.said.push(Said::Asked(format!("{question} {typed}")));
         self.apply(confirm.answer(yes))
     }
 
@@ -237,6 +218,7 @@ impl Picking {
     /// of them gave it.
     pub fn take(&mut self, input: Vec<Input>, clipboard: Option<&str>) -> Option<Picked> {
         for typed in input {
+            self.error = None;
             let answer = match typed {
                 Input::Text(text) => self.text(&text),
                 Input::Key(key) => self.key(&key, clipboard),
@@ -375,7 +357,7 @@ impl Picking {
         (!name.is_empty()).then(|| name.to_string())
     }
 
-    /// `path` as the scrollback shows a click on it: a name in the
+    /// `path` as the command a click runs names it: a name in the
     /// current folder, or a path from the home folder or the root.
     fn quoted(&self, path: &Path) -> String {
         if path.parent() == Some(&self.current)

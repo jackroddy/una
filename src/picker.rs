@@ -13,7 +13,7 @@ pub(crate) use filter::{Ls, Typed, header, visible};
 pub(crate) use line::{Line, Mode};
 pub(crate) use memory::{Memory, Recall};
 pub(crate) use path::{ICON, NAME, SLOT, Slot, SlotKind, ancestors, collapsed, contents, slots};
-pub(crate) use shell::{Confirm, Outcome, escape, parse, prompt_name, reply, run, shown, split};
+pub(crate) use shell::{Confirm, Outcome, escape, parse, reply, run, shown, split};
 
 use std::path::{Path, PathBuf};
 

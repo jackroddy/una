@@ -84,13 +84,13 @@ pub(crate) enum Outcome {
     /// The picker's answer.
     Chosen(Vec<PathBuf>),
 
-    /// Ask this in the scrollback, and pass the reply to `Confirm::answer`.
+    /// Ask this on the message line, and pass the reply to `Confirm::answer`.
     Confirm(Confirm),
 
     /// A file was made, so the folder needs listing again.
     Made(PathBuf),
 
-    /// A line for the scrollback.
+    /// An error for the message line.
     Error(String),
 }
 
@@ -212,7 +212,7 @@ pub(crate) fn resolve(folder: &Path, home: Option<&Path>, text: &str, tilde: boo
     path
 }
 
-/// `path` as the scrollback shows it, with the home folder as `~`.
+/// `path` as a message shows it, with the home folder as `~`.
 pub(crate) fn shown(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
@@ -221,19 +221,8 @@ pub(crate) fn shown(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
-/// The name the prompt shows for `folder`.
-pub(crate) fn prompt_name(folder: &Path, home: Option<&Path>) -> String {
-    if home == Some(folder) {
-        return "~".to_string();
-    }
-    match folder.file_name() {
-        Some(name) => name.to_string_lossy().into_owned(),
-        None => "/".to_string(),
-    }
-}
-
 /// Reads `line` as a command, with paths taken from `folder`. An error
-/// is the line the scrollback prints.
+/// is the line the message line shows.
 pub(crate) fn parse(line: &str, folder: &Path, home: Option<&Path>) -> Result<Command, String> {
     let split = split(line);
     if let Some((quote, _)) = split.open {
@@ -421,7 +410,7 @@ fn expand(
 }
 
 impl Confirm {
-    /// The question the scrollback asks.
+    /// The question the message line asks.
     pub(crate) fn question(&self, home: Option<&Path>) -> String {
         match self {
             Confirm::Create(path) => format!("create {}? [y/N]", shown(path, home)),
@@ -532,11 +521,8 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_and_the_scrollback_show_home_as_a_tilde() {
+    fn a_path_under_home_shows_home_as_a_tilde() {
         let home = Some(Path::new("/home/jack"));
-        assert_eq!(prompt_name(Path::new("/home/jack"), home), "~");
-        assert_eq!(prompt_name(Path::new("/home/jack/notes"), home), "notes");
-        assert_eq!(prompt_name(Path::new("/"), home), "/");
         assert_eq!(shown(Path::new("/home/jack/a.pdf"), home), "~/a.pdf");
         assert_eq!(shown(Path::new("/etc"), home), "/etc");
     }
