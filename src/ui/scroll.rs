@@ -79,7 +79,13 @@ impl Ui {
         let id = spec.id;
         let signal = self.signal(id);
         let row_height = row_height.max(1);
-        let room = self.inner_height(id, spec.pad);
+
+        // a box of a set height has its room in this frame, where the
+        // last frame's could be from before the window changed size
+        let room = match spec.height {
+            Length::Px(height) => (height - spec.pad[1] - spec.pad[3]).max(0),
+            _ => self.inner_height(id, spec.pad),
+        };
         let whole = (room / row_height) as usize;
         let in_view = (room + row_height - 1) / row_height;
         let mut state = self.state::<RowsState>(id);
@@ -230,7 +236,7 @@ mod tests {
             .iter()
             .map(|&i| firsts[i].clone())
             .collect();
-        assert_eq!(last_of_each, [0..12, 3..8, 4..9, 6..11, 0..5, 7..12]);
+        assert_eq!(last_of_each, [0..5, 3..8, 4..9, 6..11, 0..5, 7..12]);
     }
 
     #[test]

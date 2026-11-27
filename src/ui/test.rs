@@ -89,12 +89,24 @@ pub fn frames_with_selections(
     window: Size,
     selections: [Option<&str>; 2],
     steps: Vec<(u64, Vec<Event>)>,
+    build: impl FnMut(&mut Ui),
+) -> Vec<Frame> {
+    let steps = (steps.into_iter())
+        .map(|(now_ms, events)| (window, now_ms, events))
+        .collect();
+    frames_sized(selections, steps, build)
+}
+
+/// `frames_with_selections`, with the window's size given for each frame.
+pub fn frames_sized(
+    selections: [Option<&str>; 2],
+    steps: Vec<(Size, u64, Vec<Event>)>,
     mut build: impl FnMut(&mut Ui),
 ) -> Vec<Frame> {
     let mut ui = Ui::new();
     let mut frames = Vec::new();
     let [mut clipboard, mut primary] = selections.map(|text| text.map(str::to_string));
-    for (now_ms, events) in steps {
+    for (window, now_ms, events) in steps {
         let input = FrameInput {
             window,
             scale: 120,

@@ -62,6 +62,7 @@ impl Columns {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn count(&self) -> usize {
         self.starts.len()
     }

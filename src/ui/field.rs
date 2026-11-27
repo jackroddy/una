@@ -169,7 +169,7 @@ fn scrolled(scroll: usize, caret: usize, total: usize, room: usize) -> usize {
 
 /// `text` on one line, with each line break and other control character
 /// made a space.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     (text.replace("\r\n", "\n").chars())
         .map(|character| {
             if character.is_control() {
@@ -504,7 +504,7 @@ impl Ui {
     }
 
     /// A leaf showing all of `text`, a `##` mark included.
-    fn verbatim(&mut self, spec: Spec, text: &str) {
+    pub(super) fn verbatim(&mut self, spec: Spec, text: &str) {
         let index = self.push(&spec);
         self.boxes[index].text = text.to_string();
     }

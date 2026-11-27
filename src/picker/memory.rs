@@ -25,17 +25,6 @@ impl Memory {
         Some(xdg_home("XDG_STATE_HOME", ".local/state")?.join("una/picker"))
     }
 
-    /// The memory in the user's state directory, or an empty one.
-    pub(crate) fn load() -> Memory {
-        Memory::path().map_or_else(Memory::default, |path| Memory::read(&path))
-    }
-
-    /// Writes the memory to the user's state directory.
-    pub(crate) fn save(&self) -> io::Result<()> {
-        let path = Memory::path().ok_or_else(|| io::Error::other("no home folder"))?;
-        self.write(&path)
-    }
-
     /// The memory in the file at `path`, or an empty one when it is
     /// missing or unreadable.
     pub(crate) fn read(path: &Path) -> Memory {

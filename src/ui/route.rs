@@ -243,12 +243,13 @@ impl Route {
             return;
         }
         let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.logo;
-        if key.key == Key::Tab && plain {
+        let focused = self.focused(tree);
+        let terminal = focused.is_some_and(|node| node.terminal);
+        if key.key == Key::Tab && plain && !terminal {
             self.tab(key.mods.shift, tree);
             return;
         }
-        let focused = self.focused(tree);
-        let typing = plain && focused.is_some_and(|node| node.types);
+        let typing = terminal || (plain && focused.is_some_and(|node| node.types));
         let chord = Chord {
             mods: key.mods,
             key: key.key,

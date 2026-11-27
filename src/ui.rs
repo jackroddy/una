@@ -3,7 +3,9 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::path::PathBuf;
 
+use crate::app::Waker;
 use crate::grid::{Point, Rect, Size};
 use crate::image::{Image, Images};
 use crate::input::{Chord, Cursor, Event, KeyEvent, Modifier, Mods};
@@ -16,6 +18,7 @@ mod draw;
 mod field;
 mod layout;
 mod overlay;
+mod pick;
 mod route;
 mod scroll;
 mod surface;
@@ -26,7 +29,7 @@ mod widgets;
 pub use chrome::{PanePart, PanesSignal};
 use command::{Command, CommandPalette};
 pub use field::FieldSignal;
-pub use overlay::{Answer, Choice, Entry};
+pub use overlay::{Answer, Choice, MenuEntry};
 use route::{Route, Typed};
 use surface::Shown;
 pub use widgets::{ListSignal, Style, TabsSignal};
@@ -305,6 +308,10 @@ struct Node {
 
     /// The image this box shows, and its size.
     image: Option<(ImageId, Size)>,
+
+    /// The box takes every key while focused, Tab and command chords
+    /// included, as a terminal does.
+    terminal: bool,
 }
 
 impl Node {
@@ -335,6 +342,7 @@ impl Node {
             visible: Rect::default(),
             surface: None,
             image: None,
+            terminal: false,
         }
     }
 }
@@ -497,6 +505,15 @@ pub struct Ui {
     running: Option<String>,
     command_palette: Option<CommandPalette>,
     images: Images,
+
+    /// The app's waker, which a folder's worker thread wakes the window
+    /// with. Without one, folders are listed on the frame's thread.
+    waker: Option<Waker>,
+
+    /// The file the file picker remembers its history and folder in, or
+    /// `None` to remember nothing past the picker.
+    picker_memory: Option<PathBuf>,
+    picking: Option<pick::Picking>,
 }
 
 impl Default for Ui {
@@ -545,6 +562,9 @@ impl Ui {
             running: None,
             command_palette: None,
             images: Images::default(),
+            waker: None,
+            picker_memory: None,
+            picking: None,
         }
     }
 
@@ -637,6 +657,7 @@ impl Ui {
         };
         let builds = self.builds;
         self.menu.take_if(|menu| menu.built != builds);
+        self.picking.take_if(|picking| picking.built != builds);
         self.state.retain(|_, slot| slot.touched.get() == builds);
         self.route.forget_missing(&self.last);
         if let Some(cursor) = self.route.cursor(&self.last) {
@@ -962,6 +983,14 @@ impl Ui {
 
     pub fn take_requests(&mut self) -> Requests {
         std::mem::take(&mut self.requests)
+    }
+
+    pub(crate) fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    pub(crate) fn set_picker_memory(&mut self, path: Option<PathBuf>) {
+        self.picker_memory = path;
     }
 }
 

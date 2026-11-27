@@ -28,7 +28,7 @@ const CHEVRON_ICON: char = '\u{f0140}';
 
 /// An entry of a menu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Entry<'a> {
+pub struct MenuEntry<'a> {
     pub label: &'a str,
     pub icon: Option<char>,
 
@@ -41,10 +41,10 @@ pub struct Entry<'a> {
     pub available: bool,
 }
 
-impl<'a> Entry<'a> {
+impl<'a> MenuEntry<'a> {
     /// An available entry showing `label`, with no icon, chord or confirm text.
-    pub fn new(label: &'a str) -> Entry<'a> {
-        Entry {
+    pub fn new(label: &'a str) -> MenuEntry<'a> {
+        MenuEntry {
             label,
             icon: None,
             chord: None,
@@ -178,7 +178,7 @@ pub(super) fn pointer_moved(events: &[Event]) -> bool {
 
 /// Runs the entry at `index`, or turns it into its confirm text when it
 /// has one and is not turned already.
-fn arm_or_run(menu: &mut Menu, entries: &[Entry], index: usize) -> Option<usize> {
+fn arm_or_run(menu: &mut Menu, entries: &[MenuEntry], index: usize) -> Option<usize> {
     if entries[index].confirm.is_some() && menu.armed != Some(index) {
         menu.armed = Some(index);
         return None;
@@ -224,7 +224,7 @@ impl Ui {
     /// Builds the menu if it is the open one. Returns the entry that was
     /// run. The menu closes when a frame does not build it, on Escape, on a
     /// press outside it, and when an entry runs.
-    pub fn menu(&mut self, id: Id, entries: &[Entry]) -> Option<usize> {
+    pub fn menu(&mut self, id: Id, entries: &[MenuEntry]) -> Option<usize> {
         let mut menu = self.menu.take_if(|menu| menu.id == id)?;
         let style = Style::small(&self.palette);
         let rect = inside(menu.at, self.menu_size(&style, entries), self.window);
@@ -314,7 +314,7 @@ impl Ui {
     }
 
     /// The size of a menu of `entries`, no larger than the window.
-    fn menu_size(&self, style: &Style, entries: &[Entry]) -> Size {
+    fn menu_size(&self, style: &Style, entries: &[MenuEntry]) -> Size {
         let cell = self.metrics.cell(style.face);
         let longest = (entries.iter())
             .flat_map(|entry| [Some(entry.label), entry.confirm])
@@ -343,7 +343,7 @@ impl Ui {
     }
 
     /// A button that opens a menu below itself. Returns the entry that was run.
-    pub fn menu_button(&mut self, label: &str, entries: &[Entry]) -> Option<usize> {
+    pub fn menu_button(&mut self, label: &str, entries: &[MenuEntry]) -> Option<usize> {
         let signal = self.button(label);
         let menu = Id(hash(signal.id.0, "##menu").max(1));
         if signal.id != Id::NONE && signal.clicked {
@@ -404,7 +404,10 @@ impl Ui {
             self.toggle_menu_below(menu, signal.rect, *selected);
         }
         if self.menu_is_open(menu) {
-            let entries: Vec<Entry> = options.iter().map(|option| Entry::new(option)).collect();
+            let entries: Vec<MenuEntry> = options
+                .iter()
+                .map(|option| MenuEntry::new(option))
+                .collect();
             if let Some(index) = self.menu(menu, &entries) {
                 *selected = index;
             }
@@ -653,6 +656,19 @@ impl Ui {
         rect: Rect,
         children: impl FnOnce(&mut Ui),
     ) {
+        let fill = self.palette.lighter_background;
+        self.panel_filled(id, style, rect, fill, children);
+    }
+
+    /// `panel`, filled with `fill`.
+    pub(super) fn panel_filled(
+        &mut self,
+        id: Id,
+        style: &Style,
+        rect: Rect,
+        fill: Rgba,
+        children: impl FnOnce(&mut Ui),
+    ) {
         let radius = style.px(self, style.radius);
         let shadow = Spec {
             width: Length::Fill(1),
@@ -677,7 +693,7 @@ impl Ui {
             radius,
             clip: true,
             look: Look {
-                fill: Some(self.palette.lighter_background),
+                fill: Some(fill),
                 border: Some(self.palette.border),
                 ..Look::default()
             },
@@ -856,9 +872,9 @@ mod tests {
         )
     }
 
-    fn entries() -> Vec<Entry<'static>> {
+    fn entries() -> Vec<MenuEntry<'static>> {
         ["Cut", "Copy", "Paste", "Paste without style", "Select all"]
-            .map(Entry::new)
+            .map(MenuEntry::new)
             .to_vec()
     }
 
@@ -874,7 +890,7 @@ mod tests {
     fn run_menu(
         window: Size,
         at: Point,
-        entries: &[Entry],
+        entries: &[MenuEntry],
         steps: Vec<(u64, Vec<Event>)>,
     ) -> (Vec<Frame>, Vec<usize>, Vec<Option<Rect>>) {
         let mut runs = Vec::new();
@@ -1066,8 +1082,8 @@ mod tests {
             } else {
                 ui.open_menu(second, AT);
             }
-            ui.menu(first, &[Entry::new("one")]);
-            ui.menu(second, &[Entry::new("two")]);
+            ui.menu(first, &[MenuEntry::new("one")]);
+            ui.menu(second, &[MenuEntry::new("two")]);
             step += 1;
         });
         assert!(frames[0].shows("one"));
@@ -1078,7 +1094,7 @@ mod tests {
     #[test]
     fn a_menu_taller_than_the_window_is_cut_off_and_scrolls() {
         let labels: Vec<String> = (0..50).map(|index| format!("entry {index}")).collect();
-        let entries: Vec<Entry> = labels.iter().map(|label| Entry::new(label)).collect();
+        let entries: Vec<MenuEntry> = labels.iter().map(|label| MenuEntry::new(label)).collect();
         let window = Size {
             width: 400,
             height: 300,

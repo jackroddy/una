@@ -6,6 +6,7 @@ use calloop::ping::{Ping, make_ping};
 
 use crate::grid::{Rect, Size};
 use crate::paint::Painter;
+use crate::picker::Memory;
 use crate::scene::{Scene, Shape};
 use crate::text::{Font, Fonts};
 use crate::theme::{Settings, Theme};
@@ -78,6 +79,8 @@ impl App {
         let scale = window.scale();
         let fonts = load_fonts(&settings, scale).ok_or(Error::NoFont)?;
         let mut ui = Ui::new();
+        ui.set_waker(Waker(ping.clone()));
+        ui.set_picker_memory(Memory::path());
         ui.set_palette(theme.palette.clone());
         ui.set_settings_pane_modifier(settings.pane_modifier);
         ui.set_chords(settings.keys.clone());

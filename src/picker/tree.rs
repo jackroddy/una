@@ -18,7 +18,7 @@ const MIN_LINE: usize = 3;
 const LIST_GAP: usize = 1;
 
 /// How many of a folder's contents its list names.
-const LISTED: usize = 3;
+pub(crate) const LISTED: usize = 3;
 
 /// One node of the tree's row.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -56,8 +56,8 @@ pub(crate) enum NodeKind {
 /// One line of a folder's list.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Item {
-    /// Where the text starts, one cell right of the node's left edge,
-    /// which the list's line runs down.
+    /// Where the text starts, under the node's name, with the list's
+    /// line running down the node's first cell.
     pub column: usize,
     pub text: String,
     pub kind: ItemKind,
@@ -113,7 +113,7 @@ pub(crate) fn tree(path: &[&str], listings: &[&[Entry]], width: usize) -> Vec<No
             Vec::new()
         } else {
             let listing = listings.get(i).copied().unwrap_or(&[]);
-            list(listing, path[i + 1])
+            list(listing, path[i + 1], LISTED)
         };
         Node {
             column: 0,
@@ -165,7 +165,7 @@ fn place(nodes: &mut [Node], width: usize) {
     for (i, node) in nodes.iter_mut().enumerate() {
         node.column = start + spare * i / gaps.max(1);
         for item in &mut node.list {
-            item.column = node.column + 1;
+            item.column = node.column + ICON;
         }
         start += spans.get(i).copied().unwrap_or(0);
     }
@@ -175,7 +175,7 @@ fn place(nodes: &mut [Node], width: usize) {
 /// its line, and for its list to end before the next node.
 fn span(node: &Node) -> usize {
     let list = (node.list.iter())
-        .map(|item| 1 + columns(&item.text))
+        .map(|item| ICON + columns(&item.text))
         .max()
         .unwrap_or(0);
     (node.width + MIN_LINE).max(list + LIST_GAP)
@@ -193,13 +193,13 @@ fn collapsed(hidden: Range<usize>) -> Node {
     }
 }
 
-/// Up to `LISTED` of a folder's contents, leaving out `next`, the next
+/// Up to `most` of a folder's contents, leaving out `next`, the next
 /// folder on the path, and hidden names, then `(+N)` counting the rest.
-fn list(listing: &[Entry], next: &str) -> Vec<Item> {
+pub(crate) fn list(listing: &[Entry], next: &str, most: usize) -> Vec<Item> {
     let mut shown = (listing.iter()).filter(|entry| !entry.hidden && entry.name != next);
 
     // the listing comes folders first, so files fill in only after them
-    let mut items: Vec<Item> = (shown.by_ref().take(LISTED))
+    let mut items: Vec<Item> = (shown.by_ref().take(most))
         .map(|entry| match entry.is_folder() {
             true => (format!("{}/", entry.name), ItemKind::Folder),
             false => (entry.name.clone(), ItemKind::File),
@@ -219,6 +219,39 @@ fn list(listing: &[Entry], next: &str) -> Vec<Item> {
         });
     }
     items
+}
+
+/// `items` laid out from `column` down `rows` rows, then across to
+/// `width`, each with its row, as a list shows once its `(+N)` is
+/// clicked. A last `(+N)` counts the items that do not fit.
+pub(crate) fn spread(
+    mut items: Vec<Item>,
+    column: usize,
+    rows: usize,
+    width: usize,
+) -> Vec<(Item, usize)> {
+    let rows = rows.max(1);
+    let widest = |items: &[Item]| (items.iter()).map(|item| columns(&item.text)).max();
+    let step = widest(&items).unwrap_or(0) + LIST_GAP + 1;
+    let across = ((width.saturating_sub(column) + LIST_GAP + 1) / step).max(1);
+    if items.len() > across * rows {
+        let rest = items.len() - (across * rows - 1);
+        items.truncate(across * rows - 1);
+        items.push(Item {
+            column: 0,
+            text: format!("(+{rest})"),
+            kind: ItemKind::More,
+        });
+    }
+    (items.into_iter().enumerate())
+        .map(|(i, item)| {
+            let item = Item {
+                column: column + i / rows * step,
+                ..item
+            };
+            (item, i % rows)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -282,7 +315,7 @@ mod tests {
                 ItemKind::More
             ]
         );
-        assert_eq!(nodes[0].list[0].column, 1);
+        assert_eq!(nodes[0].list[0].column, ICON);
         assert!(nodes[2].list.is_empty());
     }
 
@@ -335,7 +368,7 @@ mod tests {
         let wide = [file("a-very-long-file-name.txt")];
         let listings: [&[Entry]; 3] = [&[], &[], &wide];
 
-        // b's list takes 1 + 25 + 1 cells, more than its own 3 + 3
+        // b's list takes 2 + 25 + 1 cells, more than its own 3 + 3
         let nodes = tree(&["~", "a", "b", "c"], &listings, 30);
         let texts: Vec<&str> = nodes.iter().map(|node| node.text.as_str()).collect();
         assert_eq!(texts, ["~", "… (2)", "c"]);
@@ -344,6 +377,35 @@ mod tests {
         let b = &nodes[2];
         let list_end = b.list[0].column + columns(&b.list[0].text);
         assert!(list_end < nodes[3].column);
+    }
+
+    #[test]
+    fn a_spread_list_goes_down_then_across_and_counts_what_does_not_fit() {
+        let items: Vec<Item> = (0..10)
+            .map(|i| Item {
+                column: 0,
+                text: format!("f{i}"),
+                kind: ItemKind::File,
+            })
+            .collect();
+        let spread = spread(items, 2, 3, 14);
+        let placed: Vec<(&str, usize, usize)> = (spread.iter())
+            .map(|(item, row)| (item.text.as_str(), item.column, *row))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ("f0", 2, 0),
+                ("f1", 2, 1),
+                ("f2", 2, 2),
+                ("f3", 6, 0),
+                ("f4", 6, 1),
+                ("f5", 6, 2),
+                ("f6", 10, 0),
+                ("f7", 10, 1),
+                ("(+2)", 10, 2),
+            ]
+        );
     }
 
     #[test]

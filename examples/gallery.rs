@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use una::{
-    Answer, Buffer, CellRect, Choice, Entry, Event, Format, Length, PanePart, PaneTree, Signal,
+    Answer, Buffer, CellRect, Choice, Event, Format, Length, MenuEntry, PanePart, PaneTree, Signal,
     Spec, Style, Surface, Ui, Waker,
 };
 
@@ -140,10 +140,10 @@ impl Gallery {
     fn top_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let entries = MENU.map(|action| {
             let (title, chord) = command(action);
-            Entry {
+            MenuEntry {
                 chord: Some(chord),
                 destructive: action == Action::Quit,
-                ..Entry::new(title)
+                ..MenuEntry::new(title)
             }
         });
         padded(ui, Length::Children, |ui| {

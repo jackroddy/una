@@ -1,4 +1,4 @@
-use una::{Answer, Choice, Entry, Length, Point, Style};
+use una::{Answer, Choice, Length, MenuEntry, Point, Style};
 
 const ROWS: usize = 100_000;
 
@@ -71,26 +71,30 @@ fn main() {
             });
             ui.separator();
             let file = [
-                Entry {
+                MenuEntry {
                     chord: Some("ctrl+n"),
-                    ..Entry::new("New")
+                    ..MenuEntry::new("New")
                 },
-                Entry {
+                MenuEntry {
                     icon: Some('\u{f0193}'),
                     chord: Some("ctrl+s"),
-                    ..Entry::new("Save")
+                    ..MenuEntry::new("Save")
                 },
-                Entry {
+                MenuEntry {
                     available: false,
-                    ..Entry::new("Revert")
+                    ..MenuEntry::new("Revert")
                 },
-                Entry {
+                MenuEntry {
                     destructive: true,
                     confirm: Some("Click again to delete"),
-                    ..Entry::new("Delete")
+                    ..MenuEntry::new("Delete")
                 },
             ];
-            let edit = [Entry::new("Cut"), Entry::new("Copy"), Entry::new("Paste")];
+            let edit = [
+                MenuEntry::new("Cut"),
+                MenuEntry::new("Copy"),
+                MenuEntry::new("Paste"),
+            ];
             let colours = ["red", "green", "blue", "a long colour name"];
             ui.row(|ui| {
                 if let Some(index) = ui.menu_button("File", &file) {

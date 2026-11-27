@@ -22,6 +22,7 @@ pub struct Folder {
     listing: Option<Receiver<Found>>,
 }
 
+/// One name in a folder.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Entry {
     pub name: String,
@@ -33,6 +34,7 @@ pub struct Entry {
     pub hidden: bool,
 }
 
+/// What an entry names.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum EntryKind {
     File,

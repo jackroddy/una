@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 use super::filter::Typed;
@@ -118,9 +117,9 @@ struct Candidate {
 
 impl Complete {
     /// The first Tab on `line`, with the caret at `caret`, completing
-    /// from `entries`, the entries of the word's `folder`. It returns the
-    /// line, and the state to keep when there is more than one
-    /// candidate, or `None` when there is none.
+    /// from `entries`, the entries of the word's `folder` in the order
+    /// they are shown. It returns the line, and the state to keep when
+    /// there is more than one candidate, or `None` when there is none.
     pub(crate) fn start(
         line: &str,
         caret: usize,
@@ -130,7 +129,7 @@ impl Complete {
         let folders_only = at.index > 0 && at.first == "cd";
         let cut = at.word.text.rfind('/').map_or(0, |i| i + 1);
         let typed = &at.word.text[cut..];
-        let mut candidates: Vec<Candidate> = (entries.iter())
+        let candidates: Vec<Candidate> = (entries.iter())
             .filter(|entry| {
                 (!entry.hidden || typed.starts_with('.'))
                     && (!folders_only || entry.is_folder())
@@ -144,7 +143,6 @@ impl Complete {
         if candidates.is_empty() {
             return None;
         }
-        candidates.sort_by(|a, b| bash_order(&a.name, &b.name));
 
         // the prefix takes the first candidate's letter case, unless it
         // adds nothing to what was typed
@@ -194,6 +192,7 @@ impl Complete {
     }
 
     /// The candidates' names, in the order Tab goes through them.
+    #[cfg(test)]
     pub(crate) fn candidates(&self) -> impl Iterator<Item = &str> {
         self.candidates
             .iter()
@@ -252,17 +251,6 @@ impl Complete {
     }
 }
 
-/// The order bash lists completions in: by letter ignoring case, then by
-/// byte.
-fn bash_order(a: &str, b: &str) -> Ordering {
-    let lower = |text: &str| {
-        text.chars()
-            .flat_map(char::to_lowercase)
-            .collect::<Vec<_>>()
-    };
-    lower(a).cmp(&lower(b)).then_with(|| a.cmp(b))
-}
-
 /// The longest prefix every candidate shares ignoring letter case, as
 /// the first candidate spells it.
 fn shared_prefix(candidates: &[Candidate]) -> String {
@@ -297,8 +285,8 @@ mod tests {
             entry("Chapters", EntryKind::Folder),
             entry("linked", EntryKind::Link(Some(Box::new(EntryKind::Folder)))),
             entry(".chapter0.pdf", EntryKind::File),
-            entry("chapter10.pdf", EntryKind::File),
             entry("chapter2.pdf", EntryKind::File),
+            entry("chapter10.pdf", EntryKind::File),
             entry("my file.pdf", EntryKind::File),
             entry("notes.txt", EntryKind::File),
         ]
@@ -316,28 +304,29 @@ mod tests {
     }
 
     #[test]
-    fn the_first_tab_fills_in_the_common_prefix_and_later_tabs_cycle_and_wrap() {
+    fn the_first_tab_fills_in_the_common_prefix_and_later_tabs_cycle_in_the_order_shown_and_wrap() {
         let (first, state) = tab("cha");
         let mut state = state.unwrap();
-        assert_eq!(first, edit("chapter", 7));
+        // the prefix takes the letter case of the first candidate shown
+        assert_eq!(first, edit("Chapter", 7));
         let order: Vec<&str> = state.candidates().collect();
-        assert_eq!(order, ["chapter10.pdf", "chapter2.pdf", "Chapters"]);
-        assert_eq!(state.next(), edit("chapter10.pdf ", 14));
-        assert_eq!(state.current(), Some("chapter10.pdf"));
-        assert_eq!(state.next(), edit("chapter2.pdf ", 13));
+        assert_eq!(order, ["Chapters", "chapter2.pdf", "chapter10.pdf"]);
         assert_eq!(state.next(), edit("Chapters/", 9));
+        assert_eq!(state.current(), Some("Chapters"));
+        assert_eq!(state.next(), edit("chapter2.pdf ", 13));
+        assert_eq!(state.next(), edit("chapter10.pdf ", 14));
 
         // past the last, the line goes back to what was typed
         assert_eq!(state.next(), edit("cha", 3));
         assert_eq!(state.current(), None);
-        assert_eq!(state.next(), edit("chapter10.pdf ", 14));
+        assert_eq!(state.next(), edit("Chapters/", 9));
     }
 
     #[test]
     fn shift_tab_cycles_back() {
         let (_, state) = tab("cha");
         let mut state = state.unwrap();
-        assert_eq!(state.back(), edit("Chapters/", 9));
+        assert_eq!(state.back(), edit("chapter10.pdf ", 14));
         assert_eq!(state.back(), edit("chapter2.pdf ", 13));
         state.next();
         assert_eq!(state.next(), edit("cha", 3));
@@ -403,7 +392,7 @@ mod tests {
         let (_, state) = tab("cha");
         let mut state = state.unwrap();
         state.next();
-        assert_eq!(state.typed(), Typed::Prefix("chapter".into()));
+        assert_eq!(state.typed(), Typed::Prefix("Chapter".into()));
     }
 
     #[test]

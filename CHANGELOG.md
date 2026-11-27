@@ -54,7 +54,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `FrameInput` gains `scale`. When an app-drawn pane changes size, una builds the frame again, so the app can present a buffer of the new size in that frame.
 - `examples/canvas.rs`, a checkerboard of single pixels in a pane that pans and zooms with the pointer. `canvas --verify` reads a capture written by `grim -t ppm` and lists each pixel of the checkerboard that is wrong. It also says when an edge of the frame is missing or doubled.
 - Menus, built from boxes on `Layer::Popup` in the small style. `Ui::open_menu` opens a menu at a pixel position, and `Ui::menu` builds it while it is open and returns the entry that ran. One menu is open at a time. It closes on Escape, on a press outside it, when an entry runs, and when a frame does not build it. The arrow keys move the selection and Enter runs the selected entry. A menu is moved left or up to stay inside the window.
-- `Entry`, a menu entry. It can show an icon and a key chord, be greyed out, or be red. An entry with a confirm text shows that text after the first click and runs on the second.
+- `MenuEntry`, a menu entry. It can show an icon and a key chord, be greyed out, or be red. An entry with a confirm text shows that text after the first click and runs on the second.
 - `Ui::menu_button`, a button that opens a menu below itself, and `Ui::dropdown`, a button that shows the selected option and opens a menu of the options.
 - `Ui::dialog`, a question in the large style on `Layer::Modal`, over the window darkened by a black fill at 35% opacity. A click on a `Choice`, Enter on the selected one, or the choice's key returns an `Answer`. Escape returns `Answer::Dismissed`. The choices take no input for the first half second, so a key typed just before the dialog opened cannot answer it.
 - `Ui::tooltip`, which shows text below a box on `Layer::Tooltip` once the pointer has rested on the box for half a second. The text goes when the pointer leaves the box.
@@ -69,6 +69,13 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `examples/gallery.rs`, one window that uses the parts of una together. A top bar with a menu, buttons and toggles sits above three panes. One pane holds a list of 100,000 rows, a field and a dropdown. In the second, a worker thread draws the Mandelbrot set. A drag pans it and the wheel zooms it. The third lists the window's events. Each action has a command in the palette. A dialog asks before the window closes.
 - `Ui::load_image`, which takes an image's pixels as straight-alpha RGBA and returns an `Image`. `Ui::image` adds a box that shows an image at its own size, one image pixel per screen pixel. una uploads the pixels before it paints the frame, so an app can show an image in the frame that loads it. Clones of an `Image` share one image, and una frees it when the last clone drops. The box takes clicks, and its `Signal` holds hover, clicks and the pointer's position.
 - `examples/images.rs`, a column of thumbnails in a scroll box. The example makes six patterns in code, each at three sizes.
+- `Folder`, one directory's entries as `Entry` values with an `EntryKind`, listed on a worker thread that wakes the window as entries arrive. Folders come first, then names in natural order, so "file2" comes before "file10".
+- `Ui::pick_file`, a file picker on `Layer::Modal` that works like a small shell. A `PickFile` names its `PickMode` (open one file, open many, save, or choose a folder), the folder it starts in, and a pattern such as `*.pdf`. It returns `Picked` once the user chooses or cancels. The shell at the top takes `cd`, `ls` with `-a`, `-l`, `-t` and `-S`, `touch`, and paths and globs. Under it, a tree shows the path from `~` or `/` to the current folder, with a few names under each folder, and the entries fill the rest of the box in columns. The user edits the line in vi mode, cycles through completions with Tab and Shift+Tab in the order the entries show, and searches the history with Up and Down. A click on a folder runs `cd`, and a click on a file chooses it. The picker asks `[y/N]` before it saves over a file or makes a new one. Ctrl+C cancels. una keeps the last folder and the history in `$XDG_STATE_HOME/una/picker`, shared by every app that uses the picker.
+- `examples/picker.rs`, which opens a picker in each mode and shows what was chosen. `picker MODE FOLDER` starts with one open.
+
+### Changed
+
+- The menu's `Entry` is now `MenuEntry`, and `Entry` names a folder's entry.
 
 ## [0.1.0] - 2026-11-26
 
