@@ -1,8 +1,8 @@
 //! Opens the file picker in each mode and shows what was chosen.
 //!
-//! `picker MODE [FOLDER]` starts with a picker already open, where MODE
-//! is `open`, `many`, `save` or `folder`, in FOLDER when the picker's
-//! memory holds no folder.
+//! `picker MODE [FOLDER [LINE]]` starts with a picker already open, where
+//! MODE is `open`, `many`, `save` or `folder`, in FOLDER when the picker's
+//! memory holds no folder, with LINE typed.
 
 use std::path::PathBuf;
 
@@ -25,6 +25,7 @@ fn main() {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("/"));
+    let mut line = args.next().unwrap_or_default();
     let mut shown = String::from("nothing chosen yet");
     let app = una::App::new("picker").unwrap();
     app.run(|ui| {
@@ -50,9 +51,14 @@ fn main() {
             mode,
             start: &start,
             pattern,
+            line: &line,
         };
         let id = ui.id("picker");
-        match ui.pick_file(id, &request) {
+        let picked = ui.pick_file(id, &request);
+        if picked.is_some() {
+            line.clear();
+        }
+        match picked {
             Some(Picked::Chosen(paths)) => {
                 let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
                 shown = format!("{label} chose {}", paths.join(", "));

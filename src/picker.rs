@@ -7,14 +7,14 @@ mod memory;
 mod shell;
 mod tree;
 
-pub(crate) use columns::{Columns, date_text, size_text};
-pub(crate) use complete::{Complete, folder};
+pub(crate) use columns::{AGE, Columns, SIZE, age_text, size_text};
+pub(crate) use complete::{Complete, at, folder};
 pub(crate) use filter::{Ls, Typed, header, visible};
 pub(crate) use line::{Line, Mode};
 pub(crate) use memory::{Memory, Recall};
 pub(crate) use shell::{Confirm, Outcome, escape, parse, prompt_name, reply, run, shown, split};
 pub(crate) use tree::{
-    ICON, Item, ItemKind, LISTED, Node, NodeKind, ancestors, list, spread, tree,
+    ICON, ITEM, Item, ItemKind, LISTED, NODE, Node, NodeKind, ancestors, list, spread, tree,
 };
 
 use std::path::{Path, PathBuf};
@@ -45,6 +45,9 @@ pub struct PickFile<'a> {
 
     /// A pattern the picker starts with, such as `*.pdf`, or none.
     pub pattern: Option<&'a str>,
+
+    /// The text the line starts with, such as a name to save as.
+    pub line: &'a str,
 }
 
 /// How the picker was answered.

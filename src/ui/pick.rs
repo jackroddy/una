@@ -1,22 +1,24 @@
-use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::SystemTime;
 
-use super::field::one_line;
 use super::overlay::SCRIM;
-use super::route::Typed as Input;
 use super::{Id, Layer, Length, Look, Spec, Style, Ui, hash};
-use crate::app::Waker;
-use crate::folder::{Entry, Folder};
+use crate::folder::Entry;
 use crate::grid::{Point, Rect, Size};
-use crate::input::{Cursor, Key, KeyEvent};
+use crate::input::Cursor;
 use crate::picker::{
-    Columns, Complete, Confirm, ICON, Item, ItemKind, LISTED, Line, Ls, Memory, Mode, NodeKind,
-    Outcome, PickFile, PickMode, Picked, Recall, Typed, ancestors, date_text, escape, folder,
-    header, list, parse, prompt_name, reply, run, size_text, split, spread, tree, visible,
+    AGE, Columns, ICON, ITEM, Item, ItemKind, LISTED, Mode, NODE, Node, NodeKind, PickFile, Picked,
+    SIZE, age_text, ancestors, header, list, prompt_name, shown, size_text, spread, tree,
 };
 use crate::scene::Face;
-use crate::text::columns;
+use crate::text::{columns, fit};
 use crate::theme::Rgba;
+
+mod picking;
+
+pub(super) use picking::Picking;
+use picking::{Click, Said};
 
 /// The box's grid, in cells of the menu face, before it shrinks to fit
 /// the window.
@@ -35,6 +37,13 @@ const TREE_TOP: usize = SHELL_ROWS + 1;
 /// The row of the filters, after the tree and a blank row.
 const HEADER_ROW: usize = TREE_TOP + TREE_ROWS + 1;
 
+/// How long the tree takes to slide to a new layout.
+const SLIDE_MS: f32 = 80.0;
+
+/// The cells between an entry's name and its size in the long view, and
+/// between its size and its age.
+const LONG_GAP: usize = 2;
+
 const PROMPT: &str = "❯";
 const FAILED: &str = "✗";
 
@@ -43,72 +52,6 @@ const FILE_ICON: char = '\u{f0214}';
 const TEXT_ICON: char = '\u{f0219}';
 const IMAGE_ICON: char = '\u{f021f}';
 const PDF_ICON: char = '\u{f0226}';
-
-/// The open picker.
-pub(super) struct Picking {
-    id: Id,
-
-    /// The build that last built the picker.
-    pub built: u64,
-
-    /// The focus before the picker opened, given back when it answers.
-    return_focus: Id,
-    mode: PickMode,
-    home: Option<PathBuf>,
-    waker: Option<Waker>,
-    folder: Folder,
-
-    /// The listings of the folders above `folder`, from the root down.
-    above: Vec<Folder>,
-
-    /// The folder `cd -` goes back to.
-    last: Option<PathBuf>,
-    ls: Ls,
-    said: Vec<Said>,
-
-    /// The last command failed, so the prompt shows `✗`.
-    failed: bool,
-    line: Line,
-    complete: Option<Complete>,
-    recall: Option<Recall>,
-    confirm: Option<Confirm>,
-    memory: Memory,
-    memory_path: Option<PathBuf>,
-
-    /// The tree node whose whole list shows, by the folders of the path
-    /// it stands for.
-    expanded: Option<Range<usize>>,
-
-    /// The entries scroll back to their first row in the next build.
-    rewind: bool,
-
-    /// The Tab candidate changed, and the entries scroll to show it.
-    reveal: bool,
-}
-
-/// A line of the scrollback.
-enum Said {
-    Command {
-        prompt: String,
-        failed: bool,
-        text: String,
-    },
-    Error(String),
-
-    /// A confirmation with its reply.
-    Asked(String),
-}
-
-/// What a click in the tree or the entries does.
-#[derive(Clone)]
-enum Click {
-    Cd(PathBuf),
-    Choose(PathBuf),
-
-    /// Shows or hides the whole list of the tree node standing for
-    /// these folders of the path.
-    Expand(Range<usize>),
-}
 
 /// The box's grid of cells.
 #[derive(Clone, Copy)]
@@ -141,11 +84,53 @@ struct Colors {
     track: Rgba,
 }
 
-fn list_folder(waker: &Option<Waker>, path: &Path) -> Folder {
-    match waker {
-        Some(waker) => Folder::open(path, waker.clone()),
-        None => Folder::list_now(path),
-    }
+/// The border a tree node draws.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Border {
+    None,
+
+    /// The current folder, while another is previewed.
+    Dim,
+
+    /// The folder the entries show.
+    Accent,
+}
+
+/// One node of the tree as laid out, with its list.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct Drawn {
+    /// The folder the node stands for, or an empty path for `… (N)`.
+    key: PathBuf,
+    node: Node,
+
+    /// The node's left edge, in pixels from the grid's left.
+    left: i32,
+    border: Border,
+
+    /// The list's items, each with its row under the tree's row and
+    /// what a click on it does.
+    items: Vec<(Item, usize, Click)>,
+    click: Option<Click>,
+}
+
+/// The tree as it slides from one layout to the next.
+#[derive(Default)]
+pub(super) struct Slide {
+    /// The layout the tree slides to.
+    to: Vec<Drawn>,
+
+    /// Where each node of `to` that was in the layout before starts from.
+    from: HashMap<PathBuf, i32>,
+
+    /// The nodes of `to` whose lists did not change.
+    steady: HashSet<PathBuf>,
+
+    /// What the layout before had that `to` lacks or changed, fading out.
+    gone: Vec<Drawn>,
+
+    /// How far the slide has gone, from 0 to 1.
+    progress: f32,
+    generation: u64,
 }
 
 /// The icon shown before an entry's name.
@@ -183,322 +168,13 @@ fn from_column(text: &str, skip: usize) -> &str {
     ""
 }
 
-impl Picking {
-    fn open(
-        id: Id,
-        request: &PickFile,
-        return_focus: Id,
-        waker: Option<Waker>,
-        memory_path: Option<PathBuf>,
-    ) -> Picking {
-        let memory = memory_path
-            .as_deref()
-            .map_or_else(Memory::default, Memory::read);
-        let start = (memory.folder.clone())
-            .filter(|folder| folder.is_dir())
-            .unwrap_or_else(|| request.start.to_path_buf());
-        let mut picking = Picking {
-            id,
-            built: 0,
-            return_focus,
-            mode: request.mode,
-            home: std::env::var_os("HOME").map(PathBuf::from),
-            folder: list_folder(&waker, &start),
-            waker,
-            above: Vec::new(),
-            last: None,
-            ls: Ls::default(),
-            said: Vec::new(),
-            failed: false,
-            line: Line::new(),
-            complete: None,
-            recall: None,
-            confirm: None,
-            memory,
-            memory_path,
-            expanded: None,
-            rewind: false,
-            reveal: false,
-        };
-        picking.above = picking.list_above(Vec::new());
-        if let Some(pattern) = request.pattern {
-            picking.execute(&format!("ls {pattern}"), false);
-        }
-        picking
-    }
+/// `color` with its opacity scaled by `alpha`.
+fn faded([red, green, blue, opacity]: Rgba, alpha: f32) -> Rgba {
+    [red, green, blue, opacity * alpha]
+}
 
-    /// The listings of the folders above the current one, taken from
-    /// `old` where it has them.
-    fn list_above(&self, mut old: Vec<Folder>) -> Vec<Folder> {
-        let chain = ancestors(self.folder.path(), self.home.as_deref());
-        (chain[..chain.len() - 1].iter())
-            .map(
-                |(_, path)| match old.iter().position(|f| f.path() == path) {
-                    Some(found) => old.swap_remove(found),
-                    None => list_folder(&self.waker, path),
-                },
-            )
-            .collect()
-    }
-
-    /// Takes in what the folders' workers found.
-    fn update(&mut self) {
-        self.folder.update();
-        for folder in &mut self.above {
-            folder.update();
-        }
-    }
-
-    fn cd(&mut self, path: PathBuf) {
-        let mut old = std::mem::take(&mut self.above);
-        let folder = match old.iter().position(|folder| folder.path() == path) {
-            Some(found) => old.swap_remove(found),
-            None => list_folder(&self.waker, &path),
-        };
-        let left = std::mem::replace(&mut self.folder, folder);
-        self.last = Some(left.path().to_path_buf());
-        old.push(left);
-        self.above = self.list_above(old);
-        self.ls = Ls::default();
-        self.expanded = None;
-        self.rewind = true;
-    }
-
-    /// Runs `text` as if typed at the prompt, and remembers it in the
-    /// history when `remember` is set.
-    fn execute(&mut self, text: &str, remember: bool) -> Option<Picked> {
-        let home = self.home.as_deref();
-        self.said.push(Said::Command {
-            prompt: prompt_name(self.folder.path(), home),
-            failed: self.failed,
-            text: text.to_string(),
-        });
-        if remember {
-            self.memory.remember(text);
-        }
-        self.complete = None;
-        self.recall = None;
-        let current = self.folder.path();
-        let outcome = match parse(text, current, home) {
-            Ok(command) => run(
-                command,
-                self.mode,
-                current,
-                self.last.as_deref(),
-                self.folder.entries(),
-            ),
-            Err(error) => Outcome::Error(error),
-        };
-        self.apply(outcome)
-    }
-
-    fn apply(&mut self, outcome: Outcome) -> Option<Picked> {
-        self.failed = false;
-        match outcome {
-            Outcome::Nothing => {}
-            Outcome::Open(path) => self.cd(path),
-            Outcome::Ls(ls) => {
-                self.ls = ls;
-                self.rewind = true;
-            }
-            Outcome::Chosen(paths) => return Some(Picked::Chosen(paths)),
-            Outcome::Confirm(confirm) => self.confirm = Some(confirm),
-            Outcome::Made(_) => self.folder = list_folder(&self.waker, self.folder.path()),
-            Outcome::Error(error) => {
-                self.said.push(Said::Error(error));
-                self.failed = true;
-            }
-        }
-        None
-    }
-
-    /// The reply to the open confirmation.
-    fn answer(&mut self, yes: bool) -> Option<Picked> {
-        let confirm = self.confirm.take()?;
-        let question = confirm.question(self.home.as_deref());
-        let typed = if yes { "y" } else { "n" };
-        self.said.push(Said::Asked(format!("{question} {typed}")));
-        self.apply(confirm.answer(yes))
-    }
-
-    /// Applies what was typed and pressed, and returns the answer if one
-    /// of them gave it.
-    fn take(&mut self, input: Vec<Input>, clipboard: Option<&str>) -> Option<Picked> {
-        for typed in input {
-            let answer = match typed {
-                Input::Text(text) => self.text(&text),
-                Input::Key(key) => self.key(&key, clipboard),
-            };
-            if answer.is_some() {
-                return answer;
-            }
-        }
-        None
-    }
-
-    fn text(&mut self, text: &str) -> Option<Picked> {
-        if self.confirm.is_some() {
-            let mut buffer = [0; 4];
-            let yes = (text.chars()).find_map(|c| reply(c.encode_utf8(&mut buffer)))?;
-            return self.answer(yes);
-        }
-        self.line.typed(text);
-        self.complete = None;
-        self.recall = None;
-        None
-    }
-
-    fn key(&mut self, key: &KeyEvent, clipboard: Option<&str>) -> Option<Picked> {
-        let ctrl = key.mods.ctrl;
-        if ctrl && key.key == Key::Char('c') {
-            return Some(Picked::Cancelled);
-        }
-        if self.confirm.is_some() {
-            return match key.key {
-                Key::Enter => self.answer(false),
-                _ => None,
-            };
-        }
-        match key.key {
-            Key::Tab => return self.tab(key.mods.shift),
-            Key::Up => return self.recall(true),
-            Key::Down => return self.recall(false),
-            Key::Enter => {
-                let text = std::mem::take(&mut self.line.text);
-                self.line.clear();
-                return self.execute(&text, true);
-            }
-            Key::Char('v') if ctrl => {
-                if let Some(clipboard) = clipboard {
-                    self.line.insert(&one_line(clipboard));
-                }
-            }
-            other => self.line.key(other, ctrl),
-        }
-        self.complete = None;
-        self.recall = None;
-        None
-    }
-
-    /// Tab, or Shift+Tab when `back` is set: the first fills in the
-    /// prefix the candidates share, and each after cycles through them.
-    fn tab(&mut self, back: bool) -> Option<Picked> {
-        self.recall = None;
-        self.reveal = true;
-        if let Some(complete) = &mut self.complete {
-            let edit = if back {
-                complete.back()
-            } else {
-                complete.next()
-            };
-            self.line.set(&edit.line, edit.caret);
-            return None;
-        }
-        let (text, caret) = (&self.line.text, self.line.caret);
-        let current = self.folder.path();
-        let completed = folder(text, caret, current, self.home.as_deref());
-
-        // the current folder's entries go in the order shown, so the lit
-        // candidate walks down each column
-        let entries: Vec<Entry> = if completed == current {
-            let all = self.folder.entries();
-            let ls = Ls {
-                hidden: true,
-                ..self.ls.clone()
-            };
-            (visible(all, &ls, &Typed::Nothing).into_iter())
-                .map(|i| all[i].clone())
-                .collect()
-        } else {
-            Folder::list_now(&completed).entries().to_vec()
-        };
-        let (edit, state) = Complete::start(text, caret, &entries)?;
-        self.line.set(&edit.line, edit.caret);
-        self.complete = state;
-        None
-    }
-
-    /// Up, or Down when `older` is not set: the history line before or
-    /// after the one shown that starts with what was typed.
-    fn recall(&mut self, older: bool) -> Option<Picked> {
-        self.complete = None;
-        if !older && self.recall.is_none() {
-            return None;
-        }
-        let typed = &self.line.text;
-        let recall = self.recall.get_or_insert_with(|| Recall::new(typed));
-        let history = &self.memory.history;
-        let found = if older {
-            recall.older(history)
-        } else {
-            recall.newer(history)
-        };
-        if let Some(found) = found.map(str::to_string) {
-            self.line.set(&found, found.len());
-        }
-        None
-    }
-
-    /// What the word being typed keeps of the entries.
-    fn typed(&self) -> Typed {
-        match &self.complete {
-            Some(complete) => complete.typed(),
-            None => Typed::at(&self.line.text, self.line.caret),
-        }
-    }
-
-    /// The name of the entry to light: the Tab candidate, or the last
-    /// word before the caret when an entry has that name.
-    fn lit(&self) -> Option<String> {
-        if let Some(complete) = &self.complete {
-            return complete.current().map(str::to_string);
-        }
-        let words = split(&self.line.text[..self.line.caret]).words;
-        let word = words
-            .last()
-            .filter(|_| words.len() > 1 || self.line.caret > 0)?;
-        let name = word.text.strip_suffix('/').unwrap_or(&word.text);
-        (!name.is_empty() && !name.contains('/')).then(|| name.to_string())
-    }
-
-    /// `path` as the scrollback shows a click on it: a name in the
-    /// current folder, or a path from the home folder or the root.
-    fn quoted(&self, path: &Path) -> String {
-        if path.parent() == Some(self.folder.path())
-            && let Some(name) = path.file_name()
-        {
-            return escape(&name.to_string_lossy(), None);
-        }
-        if let Some(home) = &self.home
-            && let Ok(rest) = path.strip_prefix(home)
-        {
-            if rest.as_os_str().is_empty() {
-                return "~".to_string();
-            }
-            return format!("~/{}", escape(&rest.to_string_lossy(), None));
-        }
-        escape(&path.to_string_lossy(), None)
-    }
-
-    fn click(&mut self, click: Click) -> Option<Picked> {
-        match click {
-            Click::Cd(path) => self.execute(&format!("cd {}", self.quoted(&path)), false),
-            Click::Choose(path) => self.execute(&self.quoted(&path), false),
-            Click::Expand(range) => {
-                let open = self.expanded.as_ref() == Some(&range);
-                self.expanded = (!open).then_some(range);
-                None
-            }
-        }
-    }
-
-    /// Keeps the last folder and the history for the next picker.
-    fn remember(&mut self) {
-        self.memory.folder = Some(self.folder.path().to_path_buf());
-        if let Some(path) = &self.memory_path {
-            let _ = self.memory.write(path);
-        }
-    }
+fn lerp(from: i32, to: i32, progress: f32) -> i32 {
+    from + ((to - from) as f32 * progress).round() as i32
 }
 
 impl Ui {
@@ -517,10 +193,10 @@ impl Ui {
             }
         };
         picking.built = self.builds;
-        picking.update();
         self.route.focus = id;
         let input = self.take_typed(id);
         let mut answer = picking.take(input, self.clipboard.as_deref());
+        picking.update();
         if answer.is_none() {
             answer = self.picker_box(id, &mut picking);
         }
@@ -717,7 +393,7 @@ impl Ui {
             }
             None => {
                 let home = picking.home.as_deref();
-                let name = prompt_name(picking.folder.path(), home);
+                let name = prompt_name(&picking.current, home);
                 let fg = colors.foreground;
                 let start = self.prompt(row, &name, picking.failed, grid, fg, colors);
                 let line = &picking.line;
@@ -785,193 +461,187 @@ impl Ui {
         }
     }
 
-    /// The tree's row of folders from the root to the current folder,
-    /// with the lists under them.
+    /// The tree's row of folders from the root to the folder the entries
+    /// show, with the lists under them, sliding to a new layout when it
+    /// changes.
     fn picker_tree(
         &mut self,
-        picking: &Picking,
+        picking: &mut Picking,
         grid: Grid,
         colors: Colors,
         clicks: &mut Vec<Click>,
     ) {
-        let chain = ancestors(picking.folder.path(), picking.home.as_deref());
-        let names: Vec<&str> = chain.iter().map(|(name, _)| name.as_str()).collect();
-        let listings: Vec<&[Entry]> = picking.above.iter().map(Folder::entries).collect();
-        let nodes = tree(&names, &listings, grid.columns);
-        let (cell, half) = (grid.cell, grid.cell.width / 2);
-        let path_line = (3 * self.scale as i32 / 240).max(1);
-        let middle = grid.at(0, TREE_TOP).y + cell.height / 2;
-        let mut edges = Vec::new();
-        for (index, node) in nodes.iter().enumerate() {
-            let boxed = matches!(node.kind, NodeKind::Current | NodeKind::Collapsed);
-            let text_column = node.column + usize::from(boxed);
-            let text_width = node.width - 2 * usize::from(boxed);
-            let left = text_column as i32 * cell.width - half;
-            let right = (text_column + text_width) as i32 * cell.width + half;
-            edges.push((left, right));
-            let click = match node.kind {
-                NodeKind::Root | NodeKind::Folder => {
-                    Some(Click::Cd(chain[node.path.start].1.clone()))
-                }
-                NodeKind::Collapsed => Some(Click::Expand(node.path.clone())),
-                NodeKind::Current => None,
-            };
-            self.keyed(("node", index), |ui| {
-                let signal = ui.tree_node(node, text_column, (left, right), grid, colors);
-                if signal && let Some(click) = click {
-                    clicks.push(click);
-                }
-            });
+        let layout = tree_layout(picking, grid);
+        let slide = &mut picking.slide;
+        let mut started = false;
+        if layout != slide.to {
+            if !slide.to.is_empty() {
+                let shown = |drawn: &Drawn| {
+                    let from = slide.from.get(&drawn.key).copied().unwrap_or(drawn.left);
+                    lerp(from, drawn.left, slide.progress)
+                };
+                let from: HashMap<PathBuf, i32> = (slide.to.iter())
+                    .map(|drawn| (drawn.key.clone(), shown(drawn)))
+                    .collect();
+                let after = |drawn: &Drawn| layout.iter().find(|new| new.key == drawn.key);
+                slide.steady = (slide.to.iter())
+                    .filter(|old| after(old).is_some_and(|new| new.items == old.items))
+                    .map(|old| old.key.clone())
+                    .collect();
+                slide.gone = (slide.to.iter())
+                    .filter(|old| !slide.steady.contains(&old.key))
+                    .map(|old| Drawn {
+                        left: from[&old.key],
+                        ..old.clone()
+                    })
+                    .collect();
+                slide.from = from;
+                slide.generation += 1;
+                started = true;
+            }
+            slide.to = layout;
         }
-        for pair in edges.windows(2) {
+        let id = Id(hash(picking.id.0, ("slide", slide.generation)).max(1));
+        if started {
+            self.animate_over(id, 0.0, SLIDE_MS);
+        }
+        let progress = self.animate_over(id, 1.0, SLIDE_MS);
+        let slide = &mut picking.slide;
+        slide.progress = progress;
+
+        let cell = grid.cell;
+        let middle = grid.at(0, TREE_TOP).y + cell.height / 2;
+        let path_line = (3 * self.scale as i32 / 240).max(1);
+        let lefts: Vec<i32> = (slide.to.iter())
+            .map(|drawn| {
+                let from = slide.from.get(&drawn.key).copied().unwrap_or(drawn.left);
+                lerp(from, drawn.left, progress)
+            })
+            .collect();
+        let width = NODE as i32 * cell.width;
+        for pair in lefts.windows(2) {
             let line = Rect {
-                x: pair[0].1,
+                x: pair[0] + width + cell.width / 2,
                 y: middle - path_line / 2,
-                width: pair[1].0 - pair[0].1,
+                width: pair[1] - pair[0] - width - cell.width,
                 height: path_line,
             };
             self.fill_rect(line, colors.light, 0);
         }
-
-        let expanded = (picking.expanded.as_ref())
-            .and_then(|range| nodes.iter().find(|node| node.path == *range));
-        for (index, node) in nodes.iter().enumerate() {
-            if expanded.is_some_and(|expanded| expanded.path != node.path) {
-                continue;
-            }
-            let items = self.tree_items(picking, node, &chain, &names, expanded.is_some(), grid);
-            self.keyed(("list", index), |ui| {
-                ui.tree_list(node.column, &items, grid, colors, clicks);
+        let to = slide.to.clone();
+        let gone = slide.gone.clone();
+        let fading = progress < 1.0;
+        for (index, drawn) in to.iter().enumerate() {
+            let known = picking.slide.from.contains_key(&drawn.key);
+            let node_alpha = if fading && !known { progress } else { 1.0 };
+            let steady = picking.slide.steady.contains(&drawn.key);
+            let list_alpha = if fading && !steady { progress } else { 1.0 };
+            self.keyed(("node", &drawn.key), |ui| {
+                let at = lefts[index];
+                if let Some(click) = ui.tree_node(drawn, at, node_alpha, grid, colors) {
+                    clicks.push(click);
+                }
+                let shift = at - drawn.left;
+                ui.tree_list(drawn, shift, list_alpha, grid, colors, clicks);
             });
+        }
+        if fading {
+            for drawn in &gone {
+                self.keyed(("gone", &drawn.key), |ui| {
+                    let alpha = 1.0 - progress;
+                    if !to.iter().any(|new| new.key == drawn.key) {
+                        ui.tree_node(drawn, drawn.left, alpha, grid, colors);
+                    }
+                    let shift = drawn.left - drawn.node.column as i32 * cell.width;
+                    ui.tree_list(drawn, shift, alpha, grid, colors, &mut Vec::new());
+                });
+            }
         }
     }
 
-    /// One node of the tree's row. Returns whether it was clicked.
+    /// One node of the tree's row with its left edge at `left`, and a
+    /// tooltip with its whole name when the name is cut. Returns what a
+    /// click on it does.
     fn tree_node(
         &mut self,
-        node: &crate::picker::Node,
-        text_column: usize,
-        (left, right): (i32, i32),
+        drawn: &Drawn,
+        left: i32,
+        alpha: f32,
         grid: Grid,
         colors: Colors,
-    ) -> bool {
-        let cell = grid.cell;
-        let (border, icon, name, face) = match node.kind {
-            NodeKind::Root => (None, None, colors.foreground, Face::MenuBold),
-            NodeKind::Folder => (None, Some(colors.light), colors.foreground, Face::Menu),
-            NodeKind::Current => (
-                Some(colors.accent),
-                (text_column > node.column && node.width > columns(&node.text) + 2)
-                    .then_some(colors.accent),
-                colors.accent,
-                Face::MenuBold,
-            ),
-            NodeKind::Collapsed => (Some(colors.muted), None, colors.muted, Face::Menu),
+    ) -> Option<Click> {
+        let (node, cell) = (&drawn.node, grid.cell);
+        let id = self.id("node");
+        let hovered = drawn.click.is_some() && self.route.hovered(id);
+        let lit = hovered || drawn.border == Border::Accent;
+        let has_icon = node.kind != NodeKind::Collapsed && node.path.start > 0;
+        let room = if has_icon { ITEM } else { NODE };
+        let face = match node.kind {
+            NodeKind::Root | NodeKind::Current => Face::MenuBold,
+            _ => Face::Menu,
         };
-        let clickable = !matches!(node.kind, NodeKind::Current);
-        let id = if clickable { self.id("node") } else { Id::NONE };
-        let top = grid.at(0, TREE_TOP).y;
+        let (icon, name) = match (node.kind, lit) {
+            (NodeKind::Collapsed, false) => (colors.muted, colors.muted),
+            (_, true) => (colors.accent, colors.accent),
+            (_, false) => (colors.light, colors.foreground),
+        };
+        let border = match (drawn.border, node.kind) {
+            (Border::Accent, _) => Some(colors.accent),
+            (Border::Dim, _) | (_, NodeKind::Collapsed) => Some(colors.muted),
+            (Border::None, _) => None,
+        };
+        let half = cell.width / 2;
         let spec = Spec {
             id,
-            width: Length::Px(right - left),
+            width: Length::Px(NODE as i32 * cell.width + cell.width),
             height: Length::Px(cell.height),
-            float: Some(Point { x: left, y: top }),
+            float: Some(Point {
+                x: left - half,
+                y: grid.at(0, TREE_TOP).y,
+            }),
             radius: Style::large(&self.palette).px(self, 6),
             look: Look {
-                border,
+                border: border.map(|border| faded(border, alpha)),
                 ..Look::default()
             },
-            click: clickable,
-            cursor: clickable.then_some(Cursor::Pointer),
+            click: true,
+            cursor: drawn.click.is_some().then_some(Cursor::Pointer),
             ..Spec::default()
         };
-        let text_x = text_column as i32 * cell.width - left;
+        let text = fit(&node.text, room);
         let signal = self.group(spec, |ui| {
-            let mut x = text_x;
-            if let Some(color) = icon {
+            let mut x = half;
+            if has_icon {
                 let at = Point { x, y: 0 };
-                ui.cell_text(at, 1, &FOLDER_ICON.to_string(), Face::Menu, color);
+                let icon_color = faded(icon, alpha);
+                ui.cell_text(at, 1, &FOLDER_ICON.to_string(), Face::Menu, icon_color);
                 x += ICON as i32 * cell.width;
             }
             let at = Point { x, y: 0 };
-            ui.cell_text(at, columns(&node.text), &node.text, face, name);
+            ui.cell_text(at, columns(&text), &text, face, faded(name, alpha));
         });
-        signal.clicked
+        if text != node.text {
+            self.tooltip(signal, &node.text);
+        }
+        drawn.click.clone().filter(|_| signal.clicked)
     }
 
-    /// The items under `node`, each with its row under the tree's row and
-    /// what a click on it does: up to three, or all of them when the
-    /// node's list is expanded.
-    fn tree_items(
-        &self,
-        picking: &Picking,
-        node: &crate::picker::Node,
-        chain: &[(String, PathBuf)],
-        names: &[&str],
-        expanded: bool,
-        grid: Grid,
-    ) -> Vec<(Item, usize, Click)> {
-        let start = node.path.start;
-        let (items, paths): (Vec<Item>, Vec<PathBuf>) = if node.kind == NodeKind::Collapsed {
-            if !expanded {
-                return Vec::new();
-            }
-            (chain[node.path.clone()].iter())
-                .map(|(name, path)| {
-                    let item = Item {
-                        column: 0,
-                        text: format!("{name}/"),
-                        kind: ItemKind::Folder,
-                    };
-                    (item, path.clone())
-                })
-                .unzip()
-        } else if expanded {
-            let listing = picking.above.get(start).map_or(&[][..], Folder::entries);
-            let items = list(listing, names[start + 1], usize::MAX);
-            let paths = (items.iter())
-                .map(|item| chain[start].1.join(item.text.trim_end_matches('/')))
-                .collect();
-            (items, paths)
-        } else {
-            let paths = (node.list.iter())
-                .map(|item| chain[start].1.join(item.text.trim_end_matches('/')))
-                .collect();
-            (node.list.clone(), paths)
-        };
-        let placed = if expanded {
-            spread(items, node.column + ICON, LISTED + 1, grid.columns)
-        } else {
-            (items.into_iter().enumerate())
-                .map(|(row, item)| (item, row))
-                .collect()
-        };
-        (placed.into_iter())
-            .enumerate()
-            .map(|(i, (item, row))| {
-                let click = match item.kind {
-                    ItemKind::Folder => Click::Cd(paths[i].clone()),
-                    ItemKind::File => Click::Choose(paths[i].clone()),
-                    ItemKind::More => Click::Expand(node.path.clone()),
-                };
-                (item, row, click)
-            })
-            .collect()
-    }
-
-    /// A node's list: a line down from under the node's first cell, a
-    /// tick into each item of the first column, and the items.
+    /// A node's list, moved `shift` pixels from where its layout put it:
+    /// a line down from under the node's first cell, a tick into each
+    /// item of the first column, and the items, each cut to `ITEM` cells.
     fn tree_list(
         &mut self,
-        column: usize,
-        items: &[(Item, usize, Click)],
+        drawn: &Drawn,
+        shift: i32,
+        alpha: f32,
         grid: Grid,
         colors: Colors,
         clicks: &mut Vec<Click>,
     ) {
-        let cell = grid.cell;
+        let (items, cell) = (&drawn.items, grid.cell);
         let thin = (self.scale as i32 / 120).max(1);
-        let x = column as i32 * cell.width + cell.width / 2;
+        let column = drawn.node.column;
+        let x = column as i32 * cell.width + cell.width / 2 + shift;
         let first_column = column + ICON;
         let first = (items.iter()).filter(|(item, _, _)| item.column == first_column);
         let Some(last_row) = first.clone().map(|(_, row, _)| *row).max() else {
@@ -985,27 +655,32 @@ impl Ui {
             width: thin,
             height: middle(last_row) - top + thin,
         };
-        self.fill_rect(down, colors.muted, 0);
+        let line = faded(colors.muted, alpha);
+        self.fill_rect(down, line, 0);
         for (item, row, _) in first {
             let tick = Rect {
                 x,
                 y: middle(*row),
-                width: item.column as i32 * cell.width - cell.width / 4 - x,
+                width: item.column as i32 * cell.width - cell.width / 4 + shift - x,
                 height: thin,
             };
-            self.fill_rect(tick, colors.muted, 0);
+            self.fill_rect(tick, line, 0);
         }
         for (index, (item, row, click)) in items.iter().enumerate() {
-            let color = match item.kind {
-                ItemKind::More => colors.muted,
-                _ => colors.light,
-            };
-            let width = columns(&item.text);
-            let at = grid.at(item.column, TREE_TOP + 1 + row);
+            let text = fit(&item.text, ITEM);
+            let width = columns(&text);
+            let mut at = grid.at(item.column, TREE_TOP + 1 + row);
+            at.x += shift;
             let mut clicked = false;
             self.keyed(index, |ui| {
+                let id = ui.id("item");
+                let color = match (item.kind, ui.route.hovered(id)) {
+                    (_, true) => colors.accent,
+                    (ItemKind::More, false) => colors.muted,
+                    _ => colors.light,
+                };
                 let spec = Spec {
-                    id: ui.id("item"),
+                    id,
                     width: Length::Px(width as i32 * cell.width),
                     height: Length::Px(cell.height),
                     float: Some(at),
@@ -1013,12 +688,14 @@ impl Ui {
                     cursor: Some(Cursor::Pointer),
                     ..Spec::default()
                 };
-                clicked = ui
-                    .group(spec, |ui| {
-                        let origin = Point { x: 0, y: 0 };
-                        ui.cell_text(origin, width, &item.text, Face::Menu, color);
-                    })
-                    .clicked;
+                let signal = ui.group(spec, |ui| {
+                    let origin = Point { x: 0, y: 0 };
+                    ui.cell_text(origin, width, &text, Face::Menu, faded(color, alpha));
+                });
+                if text != item.text {
+                    ui.tooltip(signal, &item.text);
+                }
+                clicked = signal.clicked;
             });
             if clicked {
                 clicks.push(click.clone());
@@ -1026,8 +703,8 @@ impl Ui {
         }
     }
 
-    /// The filters' header, then the entries in columns or one to a
-    /// line, or the error that stopped the listing.
+    /// The filters' header, then the entries of the folder in view in
+    /// columns, or the error that stopped its listing.
     fn picker_entries(
         &mut self,
         id: Id,
@@ -1041,43 +718,43 @@ impl Ui {
 
         let top = HEADER_ROW + 1;
         let rows = grid.rows.saturating_sub(top).max(1);
-        if let Some(error) = picking.folder.error() {
-            let shown = crate::picker::shown(picking.folder.path(), picking.home.as_deref());
-            let text = format!("ls: cannot read {shown}: {}", error.kind());
-            self.cell_text(
-                grid.at(0, top),
-                grid.columns,
-                &text,
-                Face::Menu,
-                colors.muted,
-            );
+        let view = picking.view();
+        if let Some(error) = picking.folder(&view).and_then(|folder| folder.error()) {
+            let text = match error.kind() {
+                std::io::ErrorKind::NotFound => "no such folder".to_string(),
+                kind => {
+                    let path = shown(&view, picking.home.as_deref());
+                    format!("ls: cannot read {path}: {kind}")
+                }
+            };
+            let at = grid.at(0, top);
+            self.cell_text(at, grid.columns, &text, Face::Menu, colors.muted);
             return;
         }
-        let entries = picking.folder.entries();
-        let shown = visible(entries, &picking.ls, &typed);
+        let entries = picking.shown(&view, &typed, false);
         let lit = picking.lit();
-        let names: Vec<String> = shown.iter().map(|&i| shown_name(&entries[i])).collect();
-        let layout = if picking.ls.long {
-            None
+        let names: Vec<String> = entries.iter().map(shown_name).collect();
+        let long = if picking.ls.long {
+            LONG_GAP + SIZE + 1 + AGE
         } else {
-            let widths: Vec<usize> = names.iter().map(|name| ICON + columns(name)).collect();
-            Some(Columns::new(&widths, grid.columns))
+            0
         };
-        let count = layout.as_ref().map_or(shown.len(), |layout| layout.rows);
+        let widths: Vec<usize> = (names.iter())
+            .map(|name| ICON + columns(name) + long)
+            .collect();
+        let layout = Columns::new(&widths, grid.columns);
         let rows_id = Id(hash(id.0, "##entries").max(1));
         if std::mem::take(&mut picking.rewind) {
             self.scroll_rows_to(rows_id, 0);
         }
         if std::mem::take(&mut picking.reveal)
-            && let Some(at) = shown
+            && let Some(at) = entries
                 .iter()
-                .position(|&i| Some(&entries[i].name) == lit.as_ref())
+                .position(|entry| Some(&entry.name) == lit.as_ref())
         {
-            let row = layout.as_ref().map_or(at, |layout| at % layout.rows.max(1));
-            self.scroll_to(rows_id, row);
+            self.scroll_to(rows_id, at % layout.rows.max(1));
         }
 
-        let long = picking.ls.long.then(|| long_columns(entries, &shown));
         let spec = Spec {
             id: rows_id,
             width: Length::Px(grid.columns as i32 * grid.cell.width),
@@ -1085,39 +762,35 @@ impl Ui {
             float: Some(grid.at(0, top)),
             ..Spec::default()
         };
+        let name_room = layout.width.saturating_sub(ICON + long);
+        let now = SystemTime::now();
         let visible_rows = self
-            .rows(spec, count, grid.cell.height, |ui, row| {
-                let mut cells = Vec::new();
-                match &layout {
-                    Some(layout) => {
-                        for (column, &start) in layout.starts.iter().enumerate() {
-                            if let Some(at) = layout.at(row, column) {
-                                cells.push((at, start));
-                            }
-                        }
-                    }
-                    None => cells.push((row, long.map_or(0, |long| long.name))),
-                }
-                for (at, start) in cells {
-                    let entry = &entries[shown[at]];
-                    if let Some(long) = long {
-                        ui.long_details(entry, long, grid, colors);
-                    }
-                    let lit = lit.as_deref() == Some(entry.name.as_str());
-                    let click = if entry.is_folder() {
-                        Click::Cd(picking.folder.path().join(&entry.name))
-                    } else {
-                        Click::Choose(picking.folder.path().join(&entry.name))
+            .rows(spec, layout.rows, grid.cell.height, |ui, row| {
+                for (column, &start) in layout.starts.iter().enumerate() {
+                    let Some(at) = layout.at(row, column) else {
+                        continue;
                     };
-                    ui.keyed(shown[at], |ui| {
+                    let entry = &entries[at];
+                    let lit = lit.as_deref() == Some(entry.name.as_str());
+                    let path = view.join(&entry.name);
+                    let click = if entry.is_folder() {
+                        Click::Cd(path)
+                    } else {
+                        Click::Choose(path)
+                    };
+                    ui.keyed(&entry.name, |ui| {
                         if ui.entry_cell(entry, &names[at], start, lit, grid, colors) {
                             clicks.push(click);
+                        }
+                        if long > 0 {
+                            let after = start + ICON + name_room + LONG_GAP;
+                            ui.long_details(entry, after, now, grid, colors);
                         }
                     });
                 }
             })
             .visible;
-        self.entries_thumb(visible_rows, count, rows, top, grid, colors);
+        self.entries_thumb(visible_rows, layout.rows, rows, top, grid, colors);
     }
 
     /// The filters over the entries, with the words `ls` and `typed` dim.
@@ -1135,8 +808,8 @@ impl Ui {
         }
     }
 
-    /// One entry's icon and name at column `start`. Returns whether it
-    /// was clicked.
+    /// One entry's icon and name at column `start`, in the accent while
+    /// it is `lit` or under the pointer. Returns whether it was clicked.
     fn entry_cell(
         &mut self,
         entry: &Entry,
@@ -1146,14 +819,15 @@ impl Ui {
         grid: Grid,
         colors: Colors,
     ) -> bool {
+        let id = self.id("entry");
         let width = ICON + columns(name);
-        let (icon_color, name_color, face) = if lit {
+        let (icon_color, name_color, face) = if lit || self.route.hovered(id) {
             (colors.accent, colors.accent, Face::MenuBold)
         } else {
             (colors.light, colors.foreground, Face::Menu)
         };
         let spec = Spec {
-            id: self.id("entry"),
+            id,
             width: Length::Px(width as i32 * grid.cell.width),
             height: Length::Px(grid.cell.height),
             float: Some(grid.at(start, 0)),
@@ -1169,21 +843,32 @@ impl Ui {
         .clicked
     }
 
-    /// The size and the date of an entry in the long view.
-    fn long_details(&mut self, entry: &Entry, long: Long, grid: Grid, colors: Colors) {
+    /// An entry's size, right-aligned in `SIZE` cells from column
+    /// `start`, and its age after it, in the long view.
+    fn long_details(
+        &mut self,
+        entry: &Entry,
+        start: usize,
+        now: SystemTime,
+        grid: Grid,
+        colors: Colors,
+    ) {
         let size = entry.size.map(size_text).unwrap_or_default();
-        let at = grid.at(long.size - columns(&size), 0);
-        self.cell_text(at, columns(&size), &size, Face::Menu, colors.light);
-        let date = entry.modified.map(date_text).unwrap_or_default();
-        let at = grid.at(long.size + 2, 0);
-        self.cell_text(at, columns(&date), &date, Face::Menu, colors.light);
+        let width = columns(&size);
+        let at = grid.at(start + SIZE.saturating_sub(width), 0);
+        self.cell_text(at, width, &size, Face::Menu, colors.light);
+        let age = (entry.modified)
+            .map(|time| age_text(time, now))
+            .unwrap_or_default();
+        let at = grid.at(start + SIZE + 1, 0);
+        self.cell_text(at, columns(&age), &age, Face::Menu, colors.light);
     }
 
     /// A thumb in the box's padding, right of the entries, when they do
     /// not all fit.
     fn entries_thumb(
         &mut self,
-        visible: Range<usize>,
+        visible: std::ops::Range<usize>,
         count: usize,
         rows: usize,
         top: usize,
@@ -1217,24 +902,110 @@ impl Ui {
     }
 }
 
-/// Where the long view's columns go: the size right-aligned to end at
-/// `size`, the date after it, then the icon and the name at `name`.
-#[derive(Clone, Copy)]
-struct Long {
-    size: usize,
-    name: usize,
+/// The tree's layout for the folder in view: each node with its border,
+/// its list and what a click on it does.
+fn tree_layout(picking: &Picking, grid: Grid) -> Vec<Drawn> {
+    let view = picking.view();
+    let chain = ancestors(&view, picking.home.as_deref());
+    let names: Vec<&str> = chain.iter().map(|(name, _)| name.as_str()).collect();
+    let listings: Vec<&[Entry]> = (chain.iter())
+        .map(|(_, path)| {
+            picking
+                .folder(path)
+                .map_or(&[][..], |folder| folder.entries())
+        })
+        .collect();
+    let nodes = tree(&names, &listings, grid.columns);
+    let expanded =
+        (picking.expanded.as_ref()).and_then(|range| nodes.iter().find(|node| node.path == *range));
+    (nodes.iter())
+        .map(|node| {
+            let path = &chain[node.path.start].1;
+            let (key, click) = match node.kind {
+                NodeKind::Collapsed => (PathBuf::new(), Some(Click::Expand(node.path.clone()))),
+                NodeKind::Current if *path == picking.current => (path.clone(), None),
+                _ => (path.clone(), Some(Click::Cd(path.clone()))),
+            };
+            let border = match node.kind {
+                NodeKind::Current => Border::Accent,
+                _ if *path == picking.current && node.kind != NodeKind::Collapsed => Border::Dim,
+                _ => Border::None,
+            };
+            let open = expanded.map(|expanded| expanded.path == node.path);
+            let items = match open {
+                Some(false) => Vec::new(),
+                _ => tree_items(picking, node, &chain, &names, open == Some(true), grid),
+            };
+            Drawn {
+                key,
+                left: node.column as i32 * grid.cell.width,
+                node: node.clone(),
+                border,
+                items,
+                click,
+            }
+        })
+        .collect()
 }
 
-fn long_columns(entries: &[Entry], shown: &[usize]) -> Long {
-    let size = (shown.iter())
-        .filter_map(|&i| entries[i].size.map(size_text))
-        .map(|text| columns(&text))
-        .max()
-        .unwrap_or(0);
-    Long {
-        size,
-        name: size + 2 + columns("2026-11-26 14:03") + 2,
-    }
+/// The items under `node`, each with its row under the tree's row and
+/// what a click on it does: up to three, or all of them when the node's
+/// list is expanded.
+fn tree_items(
+    picking: &Picking,
+    node: &Node,
+    chain: &[(String, PathBuf)],
+    names: &[&str],
+    expanded: bool,
+    grid: Grid,
+) -> Vec<(Item, usize, Click)> {
+    let start = node.path.start;
+    let (items, paths): (Vec<Item>, Vec<PathBuf>) = if node.kind == NodeKind::Collapsed {
+        if !expanded {
+            return Vec::new();
+        }
+        (chain[node.path.clone()].iter())
+            .map(|(name, path)| {
+                let item = Item {
+                    column: 0,
+                    text: format!("{name}/"),
+                    kind: ItemKind::Folder,
+                };
+                (item, path.clone())
+            })
+            .unzip()
+    } else {
+        let items = if expanded {
+            let path = &chain[start].1;
+            let listing = picking
+                .folder(path)
+                .map_or(&[][..], |folder| folder.entries());
+            list(listing, names[start + 1], usize::MAX)
+        } else {
+            node.list.clone()
+        };
+        let paths = (items.iter())
+            .map(|item| chain[start].1.join(item.text.trim_end_matches('/')))
+            .collect();
+        (items, paths)
+    };
+    let placed = if expanded {
+        spread(items, node.column + ICON, LISTED + 1, grid.columns)
+    } else {
+        (items.into_iter().enumerate())
+            .map(|(row, item)| (item, row))
+            .collect()
+    };
+    (placed.into_iter().enumerate())
+        .map(|(i, (item, row))| {
+            let click = match item.kind {
+                ItemKind::Folder => Click::Cd(paths[i].clone()),
+                ItemKind::File => Click::Choose(paths[i].clone()),
+                ItemKind::More => Click::Expand(node.path.clone()),
+            };
+            (item, row, click)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1244,7 +1015,10 @@ mod tests {
     use super::super::test::{self, Frame, chord, click, frames, frames_sized};
     use super::*;
     use crate::folder::tests::scratch_dir;
-    use crate::input::{Event, Mods};
+    use std::path::Path;
+
+    use crate::input::{Event, Key, Mods};
+    use crate::picker::{Memory, PickMode};
     use crate::scene::Shape;
 
     const WINDOW: Size = Size {
@@ -1290,10 +1064,23 @@ mod tests {
         vec![Event::Key(key)]
     }
 
-    /// The frames of a picker in `dir` with each step's events, and the
-    /// answers it gave. The picker is asked for until it answers.
+    /// The frames of a picker in `dir` with each step's events, a tenth
+    /// of a second apart, and the answers it gave. The picker is asked
+    /// for until it answers.
     fn pick(
         dir: &Path,
+        mode: PickMode,
+        pattern: Option<&str>,
+        memory: Option<PathBuf>,
+        steps: Vec<Vec<Event>>,
+    ) -> (Vec<Frame>, Vec<Picked>) {
+        pick_in(dir, None, mode, pattern, memory, steps)
+    }
+
+    /// `pick`, with `home` as the home folder from the second frame on.
+    fn pick_in(
+        dir: &Path,
+        home: Option<&Path>,
         mode: PickMode,
         pattern: Option<&str>,
         memory: Option<PathBuf>,
@@ -1302,11 +1089,16 @@ mod tests {
         let mut answers = Vec::new();
         let mut first = true;
         let steps = std::iter::once(Vec::new()).chain(steps);
-        let steps = steps.enumerate().map(|(i, events)| (i as u64, events));
+        let steps = steps
+            .enumerate()
+            .map(|(i, events)| (i as u64 * 100, events));
         let frames = frames(WINDOW, steps.collect(), |ui| {
             if first {
                 ui.set_picker_memory(memory.clone());
                 first = false;
+            }
+            if let (Some(home), Some(picking)) = (home, ui.picking.as_mut()) {
+                picking.home = Some(home.to_path_buf());
             }
             if !answers.is_empty() {
                 return;
@@ -1316,6 +1108,7 @@ mod tests {
                 mode,
                 start: dir,
                 pattern,
+                line: "",
             };
             let id = ui.id("picker");
             answers.extend(ui.pick_file(id, &request));
@@ -1504,7 +1297,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tree_and_the_entries_sit_on_the_grid_at_a_known_size() {
+    fn every_tree_node_takes_the_same_cells_and_a_long_name_is_cut() {
         let dir = scratch_dir("pick-layout");
         fs::write(dir.join("x1"), "").unwrap();
         let here = dir.join("here");
@@ -1514,19 +1307,27 @@ mod tests {
         }
         let (frames, _) = pick(&here, PickMode::Open, None, None, vec![]);
         let frame = &frames[0];
-
-        // the current folder ends a cell inside the grid's right edge
         let tree_row = GRID.y + TREE_TOP as i32 * 25;
-        let name = (frame.rects_of("here").into_iter())
-            .find(|rect| rect.y == tree_row)
-            .unwrap();
-        assert_eq!(name.x + name.width, GRID.x + 79 * 12);
+        let in_tree = |text: &str| {
+            (frame.rects_of(text).into_iter())
+                .find(|rect| rect.y == tree_row)
+                .unwrap_or_else(|| panic!("no {text:?} in the tree"))
+        };
+
+        // the path from / is 4 nodes of 10 cells, at columns 0, 23, 46
+        // and 70, each name after its icon
+        let parent = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let cut = fit(&parent, ITEM);
+        assert_eq!(cut, "una-fol…");
+        assert_eq!(in_tree("/").x, GRID.x);
+        assert_eq!(in_tree("tmp").x, GRID.x + 25 * 12);
+        assert_eq!(in_tree(&cut).x, GRID.x + 48 * 12);
+        assert_eq!(in_tree("here").x, GRID.x + 72 * 12);
 
         // the parent's list starts under its name, on the row below
-        let parent = dir.file_name().unwrap().to_string_lossy().into_owned();
         let item = frame.rect_of("x1");
-        assert_eq!(item.x, frame.rect_of(&parent).x);
-        assert_eq!(item.y, GRID.y + (TREE_TOP + 1) as i32 * 25);
+        assert_eq!(item.x, GRID.x + 48 * 12);
+        assert_eq!(item.y, tree_row + 25);
 
         // 30 names 9 cells wide fit 7 across in 80 cells, in 5 rows
         // going down each column, so f05 heads the second
@@ -1538,19 +1339,42 @@ mod tests {
     }
 
     #[test]
-    fn ls_dash_l_shows_one_entry_to_a_line_with_its_size_and_date() {
+    fn resting_the_pointer_on_a_cut_name_shows_it_whole_in_a_tooltip() {
+        let dir = scratch_dir("pick-tooltip");
+        let here = dir.join("here");
+        fs::create_dir(&here).unwrap();
+        let parent = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let on = cell(49, TREE_TOP);
+        let mut steps = vec![vec![test::move_to(on)]];
+        steps.extend(vec![Vec::new(); 7]);
+        let (frames, _) = pick(&here, PickMode::Open, None, None, steps);
+        assert!(!frames[1].shows(&parent));
+        assert!(frames[8].shows(&parent));
+    }
+
+    #[test]
+    fn ls_dash_l_keeps_the_columns_and_adds_each_size_and_age_after_the_name() {
         let dir = scratch_dir("pick-long");
         fs::write(dir.join("a.txt"), "abc").unwrap();
-        fs::write(dir.join("b.txt"), "").unwrap();
+        fs::write(dir.join("b.txt"), vec![0; 4300]).unwrap();
         let steps = vec![typed("ls -l"), press(Key::Enter)];
         let (frames, _) = pick(&dir, PickMode::Open, None, None, steps);
         let frame = &frames[2];
+
+        // each entry takes 2 + 5 + 2 + 8 + 1 + 11 cells, so two go across
         let (a, b) = (frame.rect_of("a.txt"), frame.rect_of("b.txt"));
-        // a size 3 cells wide, the date and the icon go before the name
-        assert_eq!((a.x, b.x), (GRID.x + 25 * 12, GRID.x + 25 * 12));
-        assert_eq!(b.y, a.y + 25);
-        assert_eq!(frame.rect_of("3 B").x, GRID.x);
-        assert!(frame.shows("ls -l"));
+        assert_eq!(a.y, b.y);
+        assert!(b.x > a.x);
+
+        // the size ends 8 cells after the name's room and a gap, and the
+        // age follows it, dimmer than the name
+        let size = frame.rect_of("3 B");
+        assert_eq!((size.x, size.y), (GRID.x + 14 * 12, a.y));
+        assert_eq!(frame.rect_of("(now)").x, GRID.x + 18 * 12);
+        assert!(frame.shows("4.2 KiB"));
+        let palette = crate::theme::Palette::default();
+        assert_eq!(color_of(frame, "3 B"), palette.light_foreground);
+        assert_eq!(color_of(frame, "a.txt"), palette.foreground);
     }
 
     #[test]
@@ -1565,10 +1389,13 @@ mod tests {
         assert!(!frames[0].shows("a4"));
         let more = frames[0].rect_of("(+2)");
         let at = (more.x as f64 + 6.0, more.y as f64 + 12.0);
-        let (frames, _) = pick(&here, PickMode::Open, None, None, vec![click(at, 1)]);
+        let steps = vec![click(at, 1), Vec::new()];
+        let (frames, _) = pick(&here, PickMode::Open, None, None, steps);
         assert!(frames[1].shows("a4"));
         assert!(frames[1].shows("a5"));
-        assert!(!frames[1].shows("(+2)"));
+
+        // the old list fades out over the slide, then is gone
+        assert!(!frames[2].shows("(+2)"));
     }
 
     #[test]
@@ -1614,6 +1441,7 @@ mod tests {
                 mode: PickMode::Open,
                 start: dir,
                 pattern: Some("*.pdf"),
+                line: "",
             };
             let id = ui.id("picker");
             ui.pick_file(id, &request);
@@ -1691,5 +1519,261 @@ mod tests {
         let frames = sized(&dir, &[small, small, WINDOW]);
         assert_eq!(rows_shown(&frames[1], 11, 40 + 16 * 25), 3);
         assert_eq!(rows_shown(&frames[2], 11, GRID.y + 24 * 25), 11);
+    }
+
+    /// A home folder holding `notes` with `a.pdf`, `b.txt` and a folder
+    /// `sub`, `projects` with `p.txt`, `prose`, and `x.txt`.
+    fn home(name: &str) -> PathBuf {
+        let home = scratch_dir(name);
+        for folder in ["notes/sub", "projects", "prose"] {
+            fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        for file in ["notes/a.pdf", "notes/b.txt", "projects/p.txt", "x.txt"] {
+            fs::write(home.join(file), "").unwrap();
+        }
+        home
+    }
+
+    /// The frame after typing each of `lines` in a picker in `start`
+    /// under `home`, one picker to a line.
+    fn after_typing(home: &Path, start: &str, before: &[&str], line: &str) -> Frame {
+        let mut steps = vec![Vec::new()];
+        for command in before {
+            steps.push(typed(command));
+            steps.push(press(Key::Enter));
+        }
+        steps.push(typed(line));
+
+        // a frame after the tree's slide has ended
+        steps.push(Vec::new());
+        let start = home.join(start);
+        let (mut frames, _) = pick_in(&start, Some(home), PickMode::Open, None, None, steps);
+        frames.pop().unwrap()
+    }
+
+    fn entries_shown(frame: &Frame, names: &[&str]) -> Vec<bool> {
+        let top = GRID.y + 13 * 25;
+        (names.iter())
+            .map(|name| (frame.rects_of(name).iter()).any(|rect| rect.y >= top))
+            .collect()
+    }
+
+    const HOME_NAMES: [&str; 4] = ["notes/", "projects/", "prose/", "x.txt"];
+
+    #[test]
+    fn nothing_typed_shows_the_current_folder() {
+        let home = home("pick-view-none");
+        let frame = after_typing(&home, "notes", &[], "");
+        assert_eq!(
+            entries_shown(&frame, &["a.pdf", "b.txt", "sub/"]),
+            [true; 3]
+        );
+        assert_eq!(entries_shown(&frame, &HOME_NAMES), [false; 4]);
+    }
+
+    #[test]
+    fn a_tilde_and_a_slash_show_the_home_folder_and_the_prompt_keeps_the_current_one() {
+        let home = home("pick-view-tilde");
+        let frame = after_typing(&home, "notes", &[], "~/");
+        assert_eq!(entries_shown(&frame, &HOME_NAMES), [true; 4]);
+        assert_eq!(entries_shown(&frame, &["a.pdf"]), [false]);
+        assert_eq!(frame.rect_of("notes").y, GRID.y);
+    }
+
+    #[test]
+    fn the_part_after_the_slash_filters_the_folder_it_points_into() {
+        let home = home("pick-view-prefix");
+        let frame = after_typing(&home, "notes", &[], "~/pro");
+        let shown = entries_shown(&frame, &HOME_NAMES);
+        assert_eq!(shown, [false, true, true, false]);
+        assert!(frame.shows("pro"));
+    }
+
+    #[test]
+    fn tab_to_a_folder_shows_that_folder_with_the_accent_border_in_the_tree() {
+        let home = home("pick-view-tab");
+        let steps = vec![Vec::new(), typed("cd ~/proj"), press(Key::Tab), Vec::new()];
+        let start = home.join("notes");
+        let (frames, _) = pick_in(
+            &start,
+            Some(home.as_path()),
+            PickMode::Open,
+            None,
+            None,
+            steps,
+        );
+        let frame = &frames[4];
+        assert!(frame.shows("cd ~/projects/"));
+        assert_eq!(entries_shown(frame, &["p.txt"]), [true]);
+        let palette = crate::theme::Palette::default();
+        let tree_row = GRID.y + TREE_TOP as i32 * 25;
+        let projects = (frame.rects_of("projects").into_iter())
+            .find(|rect| rect.y == tree_row)
+            .unwrap();
+        assert_eq!(border_at(frame, projects.y), [palette.accent]);
+    }
+
+    #[test]
+    fn cd_dot_dot_shows_the_parent_and_the_current_folder_keeps_a_dim_border() {
+        let home = home("pick-view-parent");
+        let frame = after_typing(&home, "notes/sub", &[], "cd ../");
+        assert_eq!(entries_shown(&frame, &["a.pdf", "sub/"]), [true, true]);
+        let palette = crate::theme::Palette::default();
+        let tree_row = GRID.y + TREE_TOP as i32 * 25;
+        assert_eq!(border_at(&frame, tree_row), [palette.accent]);
+
+        // previewing a folder inside the current one dims its border
+        let frame = after_typing(&home, "notes", &[], "sub/");
+        let borders = border_at(&frame, tree_row);
+        assert_eq!(borders, [palette.muted, palette.accent]);
+    }
+
+    #[test]
+    fn an_ls_filter_holds_in_the_folder_a_path_points_into() {
+        let home = home("pick-view-ls");
+        let frame = after_typing(&home, "", &["ls *.pdf"], "notes/");
+        assert_eq!(entries_shown(&frame, &["a.pdf", "b.txt"]), [true, false]);
+    }
+
+    #[test]
+    fn a_folder_that_does_not_exist_shows_no_such_folder() {
+        let home = home("pick-view-missing");
+        let frame = after_typing(&home, "notes", &[], "cd ~/nope/");
+        assert!(frame.shows("no such folder"));
+    }
+
+    #[test]
+    fn a_word_that_is_no_commands_argument_leaves_the_current_folder_in_view() {
+        let home = home("pick-view-other");
+        let frame = after_typing(&home, "notes", &[], "rm ~/");
+        assert_eq!(entries_shown(&frame, &["a.pdf"]), [true]);
+    }
+
+    /// The borders of the tree's nodes drawn on the row at `y`, left to
+    /// right.
+    fn border_at(frame: &Frame, y: i32) -> Vec<Rgba> {
+        let mut found: Vec<(i32, Rgba)> = (frame.scene.shapes.iter())
+            .filter_map(|shape| match shape {
+                Shape::Rounded { rect, border, .. } if rect.y == y && border[3] > 0.0 => {
+                    Some((rect.x, *border))
+                }
+                _ => None,
+            })
+            .collect();
+        found.sort_by_key(|(x, _)| *x);
+        found.into_iter().map(|(_, border)| border).collect()
+    }
+
+    #[test]
+    fn the_entry_and_the_tree_folder_under_the_pointer_turn_to_the_accent() {
+        let dir = fixture("pick-hover");
+        let palette = crate::theme::Palette::default();
+        let steps = vec![
+            vec![test::move_to(cell(25, 13))],
+            vec![test::move_to(cell(3, 13))],
+        ];
+        let (frames, _) = pick(&dir, PickMode::Open, None, None, steps);
+
+        // the four entries fit on one row, at columns 0, 23, 46 and 69
+        assert_eq!(color_of(&frames[1], "a.pdf"), palette.accent);
+        assert_eq!(color_of(&frames[1], "b.pdf"), palette.foreground);
+        assert_eq!(color_of(&frames[2], "drafts/"), palette.accent);
+        assert_eq!(color_of(&frames[2], "a.pdf"), palette.foreground);
+    }
+
+    #[test]
+    fn the_pointer_and_the_tab_candidate_are_lit_at_once() {
+        let dir = fixture("pick-hover-tab");
+        let palette = crate::theme::Palette::default();
+        let steps = vec![
+            typed("n"),
+            press(Key::Tab),
+            vec![test::move_to(cell(3, 13))],
+        ];
+        let (frames, _) = pick(&dir, PickMode::Open, None, None, steps);
+        let frame = &frames[3];
+        assert!(frame.shows("notes.txt "));
+        assert_eq!(color_of(frame, "notes.txt"), palette.accent);
+        assert_eq!(color_of(frame, "drafts/"), palette.accent);
+        assert_eq!(color_of(frame, "a.pdf"), palette.foreground);
+    }
+
+    #[test]
+    fn the_tree_slides_its_nodes_to_a_new_layout_over_eighty_milliseconds() {
+        let home = home("pick-slide");
+        let start = home.join("notes");
+        let steps = vec![(0, vec![]), (10, typed("sub/")), (50, vec![]), (90, vec![])];
+        let mut picker = |ui: &mut Ui| {
+            if let Some(picking) = ui.picking.as_mut() {
+                picking.home = Some(home.clone());
+            }
+            let request = PickFile {
+                title: "Pick",
+                mode: PickMode::Open,
+                start: &start,
+                pattern: None,
+                line: "",
+            };
+            let id = ui.id("picker");
+            ui.pick_file(id, &request);
+        };
+        let frames = frames(WINDOW, steps, &mut picker);
+        let tree_row = GRID.y + TREE_TOP as i32 * 25;
+        let notes_x = |frame: &Frame| {
+            (frame.rects_of("notes").into_iter())
+                .find(|rect| rect.y == tree_row)
+                .unwrap()
+                .x
+        };
+
+        // ~, notes; then ~, notes, sub: notes moves from 70 to 35 cells,
+        // half way at 50 of 80 milliseconds, and arrives by 90
+        let (from, to) = (GRID.x + 72 * 12, GRID.x + 37 * 12);
+        assert_eq!(notes_x(&frames[1]), from);
+        let half = notes_x(&frames[2]);
+        assert!(half < from && half > to, "{half}");
+        assert_eq!(notes_x(&frames[3]), to);
+        assert!(frames[2].requests.again);
+    }
+
+    #[test]
+    fn a_tree_folder_and_a_list_item_under_the_pointer_turn_to_the_accent() {
+        let home = home("pick-hover-tree");
+        let start = home.join("notes/sub");
+        // the home folder takes effect in the second frame, and the
+        // tree has slid to it by the third
+        let steps = vec![
+            Vec::new(),
+            Vec::new(),
+            vec![test::move_to(cell(3, TREE_TOP + 2))],
+            vec![test::move_to(cell(38, TREE_TOP))],
+        ];
+        let (frames, _) = pick_in(&start, Some(&home), PickMode::Open, None, None, steps);
+        let frames = &frames[2..];
+        let color = |frame: &Frame, shown: &str, y: i32| {
+            (frame.scene.shapes.iter())
+                .find_map(|shape| match shape {
+                    Shape::Text {
+                        text, color, at, ..
+                    } if text == shown && at.y == y => Some(*color),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let palette = crate::theme::Palette::default();
+        let (row, list) = (GRID.y + TREE_TOP as i32 * 25, GRID.y + 7 * 25);
+
+        // ~, notes and sub sit at columns 0, 35 and 70, and ~ lists
+        // projects/, cut to 8 cells, then prose/ and x.txt
+        assert_eq!(color(&frames[1], "prose/", list + 25), palette.accent);
+        assert_eq!(
+            color(&frames[1], "project…", list),
+            palette.light_foreground
+        );
+        assert_eq!(color(&frames[2], "notes", row), palette.accent);
+        assert_eq!(
+            color(&frames[2], "prose/", list + 25),
+            palette.light_foreground
+        );
     }
 }

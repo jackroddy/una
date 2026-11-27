@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use super::PickMode;
 use super::filter::{Ls, Sort};
 use super::glob;
-use crate::folder::{Entry, Folder};
+use crate::folder::Entry;
 
 /// The characters bash escapes with a backslash when completion
 /// inserts a file name, from its `default_filename_quote_characters`.
@@ -310,14 +310,13 @@ fn parse_ls(line: &str, words: &[Word]) -> Result<Ls, String> {
     Ok(ls)
 }
 
-/// Runs `command` in `current`, whose entries are `entries`. `last` is
-/// the folder `cd -` goes back to.
+/// Runs `command`. `last` is the folder `cd -` goes back to, and
+/// `entries` gives a folder's entries for a glob to match.
 pub(crate) fn run(
     command: Command,
     mode: PickMode,
-    current: &Path,
     last: Option<&Path>,
-    entries: &[Entry],
+    entries: &dyn Fn(&Path) -> Vec<Entry>,
 ) -> Outcome {
     match command {
         Command::Nothing => Outcome::Nothing,
@@ -325,19 +324,19 @@ pub(crate) fn run(
             Some(last) => Outcome::Open(last.to_path_buf()),
             None => Outcome::Error("cd: no last folder".to_string()),
         },
-        Command::Cd(target) => cd(target, current, entries),
+        Command::Cd(target) => cd(target, entries),
         Command::Ls(ls) => Outcome::Ls(ls),
         Command::Touch(target) => touch(target),
-        Command::Open(target) => open(target, mode, current, entries),
+        Command::Open(target) => open(target, mode, entries),
     }
 }
 
-fn cd(target: Target, current: &Path, entries: &[Entry]) -> Outcome {
+fn cd(target: Target, entries: &dyn Fn(&Path) -> Vec<Entry>) -> Outcome {
     let missing = || Outcome::Error(format!("cd: no such folder: {}", target.typed));
     let path = match &target.glob {
         None => target.path.clone(),
         Some(glob) => {
-            let found = expand(&target.path, glob, current, entries);
+            let found = expand(&target.path, glob, entries);
             let mut folders = found.into_iter().filter(|(_, folder)| *folder);
             match (folders.next(), folders.next()) {
                 (Some((path, _)), None) => path,
@@ -353,12 +352,12 @@ fn cd(target: Target, current: &Path, entries: &[Entry]) -> Outcome {
     }
 }
 
-fn open(target: Target, mode: PickMode, current: &Path, entries: &[Entry]) -> Outcome {
+fn open(target: Target, mode: PickMode, entries: &dyn Fn(&Path) -> Vec<Entry>) -> Outcome {
     let typed = &target.typed;
     let path = match &target.glob {
         None => target.path.clone(),
         Some(glob) => {
-            let found = expand(&target.path, glob, current, entries);
+            let found = expand(&target.path, glob, entries);
             if mode == PickMode::OpenMany {
                 let files: Vec<PathBuf> = (found.into_iter())
                     .filter(|(_, folder)| !folder)
@@ -409,17 +408,13 @@ fn touch(target: Target) -> Outcome {
 }
 
 /// The paths in `folder` whose names match `glob`, each with whether it
-/// is a folder, in the listing's order. `entries` stand in for a fresh
-/// listing when `folder` is `current`.
-fn expand(folder: &Path, glob: &str, current: &Path, entries: &[Entry]) -> Vec<(PathBuf, bool)> {
-    let listed;
-    let entries = if folder == current {
-        entries
-    } else {
-        listed = Folder::list_now(folder);
-        listed.entries()
-    };
-    (entries.iter())
+/// is a folder, in the listing's order.
+fn expand(
+    folder: &Path,
+    glob: &str,
+    entries: &dyn Fn(&Path) -> Vec<Entry>,
+) -> Vec<(PathBuf, bool)> {
+    (entries(folder).iter())
         .filter(|entry| glob::matches(glob, &entry.name))
         .map(|entry| (folder.join(&entry.name), entry.is_folder()))
         .collect()
@@ -465,6 +460,7 @@ pub(crate) fn reply(key: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::folder::Folder;
     use crate::folder::tests::scratch_dir;
 
     fn texts(line: &str) -> Vec<String> {
@@ -644,7 +640,13 @@ mod tests {
 
     fn ran(line: &str, mode: PickMode, dir: &Path, folder: &Folder) -> Outcome {
         match parse(line, dir, None) {
-            Ok(command) => run(command, mode, dir, Some(Path::new("/")), folder.entries()),
+            Ok(command) => {
+                let entries = |path: &Path| match path == dir {
+                    true => folder.entries().to_vec(),
+                    false => Folder::list_now(path).entries().to_vec(),
+                };
+                run(command, mode, Some(Path::new("/")), &entries)
+            }
             Err(error) => Outcome::Error(error),
         }
     }

@@ -389,14 +389,15 @@ struct Anim {
 }
 
 impl Anim {
-    fn toward(&mut self, target: f32, now_ms: u64) {
+    /// Steps toward `target`, covering 0 to 1 in `span_ms`.
+    fn toward(&mut self, target: f32, now_ms: u64, span_ms: f32) {
         // at rest, the time since the last step passed with
         // nothing to move, and moving starts now
         if self.value == self.target {
             self.ms = now_ms;
         }
         self.target = target;
-        let travel = now_ms.saturating_sub(self.ms) as f32 / ANIMATE_MS;
+        let travel = now_ms.saturating_sub(self.ms) as f32 / span_ms;
         self.value = if self.value < target {
             (self.value + travel).min(target)
         } else {
@@ -749,7 +750,7 @@ impl Ui {
             fade.progress.value = 0.0;
             fade.progress.target = 0.0;
         }
-        fade.progress.toward(1.0, now_ms);
+        fade.progress.toward(1.0, now_ms, ANIMATE_MS);
         if fade.progress.value < 1.0 {
             self.requests.again = true;
         }
@@ -843,13 +844,18 @@ impl Ui {
 
     /// Steps a value toward `target` and asks for another frame until it arrives.
     pub fn animate(&mut self, id: Id, target: f32) -> f32 {
+        self.animate_over(id, target, ANIMATE_MS)
+    }
+
+    /// `animate`, covering 0 to 1 in `span_ms`.
+    pub(crate) fn animate_over(&mut self, id: Id, target: f32, span_ms: f32) -> f32 {
         let now_ms = self.now_ms;
         let mut anim = self.kept::<Anim>(id).unwrap_or(Anim {
             value: target,
             target,
             ms: now_ms,
         });
-        anim.toward(target, now_ms);
+        anim.toward(target, now_ms, span_ms);
         if anim.value != target {
             self.requests.again = true;
         }

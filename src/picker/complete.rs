@@ -205,14 +205,10 @@ impl Complete {
         Some(&candidate.name)
     }
 
-    /// The filter on the entries while Tab cycles: the prefix the first
-    /// Tab filled in.
+    /// The filter on the entries of the completed folder while Tab
+    /// cycles: the prefix the first Tab filled in.
     pub(crate) fn typed(&self) -> Typed {
-        if self.folder.is_empty() || self.folder == "'" || self.folder == "\"" {
-            Typed::Prefix(self.prefix.clone())
-        } else {
-            Typed::Nothing
-        }
+        Typed::Prefix(self.prefix.clone())
     }
 
     fn edit(&self) -> Edit {

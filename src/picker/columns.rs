@@ -1,4 +1,3 @@
-use std::ffi::{c_char, c_int, c_long};
 use std::time::SystemTime;
 
 /// The fewest cells between two columns, as readline lists completions.
@@ -74,16 +73,25 @@ impl Columns {
     }
 }
 
-/// A size as the long view shows it, such as "4.2 MB".
+/// The cells the long view gives a size, right-aligned, as in "1023 KiB".
+pub(crate) const SIZE: usize = 8;
+
+/// The cells the long view gives an age, as in "(11 months)".
+pub(crate) const AGE: usize = 11;
+
+/// A size in binary units as the long view shows it, such as "4.2 KiB",
+/// with one decimal below ten of a unit.
 pub(crate) fn size_text(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "kB", "MB", "GB", "TB", "PB"];
-    if bytes < 1000 {
+    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    if bytes < 1024 {
         return format!("{bytes} B");
     }
     let mut value = bytes as f64;
     let mut unit = 0;
-    while (value * 10.0).round() / 10.0 >= 999.5 && unit < UNITS.len() - 1 {
-        value /= 1000.0;
+
+    // a value that rounds to 1024 of a unit shows as the next unit
+    while unit < UNITS.len() - 1 && value.round() >= 1024.0 {
+        value /= 1024.0;
         unit += 1;
     }
     if (value * 10.0).round() < 100.0 {
@@ -93,71 +101,29 @@ pub(crate) fn size_text(bytes: u64) -> String {
     }
 }
 
-/// A local time as the long view shows it, such as "2026-11-26 14:03".
-pub(crate) fn date_text(time: SystemTime) -> String {
-    let seconds = match time.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(after) => after.as_secs() as c_long,
-        Err(before) => -(before.duration().as_secs() as c_long),
+/// How long before `now` a time was, as the long view shows it, such as
+/// "(3 min)" or "(2 days)". A time under a minute ago or after `now` is
+/// "(now)".
+pub(crate) fn age_text(time: SystemTime, now: SystemTime) -> String {
+    let seconds = now.duration_since(time).map_or(0, |age| age.as_secs());
+    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
+    let (count, unit) = match () {
+        _ if minutes == 0 => return "(now)".to_string(),
+        _ if hours == 0 => return format!("({minutes} min)"),
+        _ if days == 0 => (hours, "hour"),
+        _ if days < 7 => (days, "day"),
+        _ if days < 30 => (days / 7, "week"),
+        _ if days < 365 => (days / 30, "month"),
+        _ => (days / 365, "year"),
     };
-    let mut tm = Tm::default();
-
-    // SAFETY: both pointers are to live locals of the types glibc's
-    // localtime_r takes, and it writes only to `tm`
-    let converted = unsafe { localtime_r(&seconds, &mut tm) };
-    if converted.is_null() {
-        return String::new();
-    }
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        tm.year + 1900,
-        tm.month + 1,
-        tm.day,
-        tm.hour,
-        tm.minute
-    )
-}
-
-/// glibc's `struct tm`.
-#[repr(C)]
-struct Tm {
-    second: c_int,
-    minute: c_int,
-    hour: c_int,
-    day: c_int,
-    month: c_int,
-    year: c_int,
-    weekday: c_int,
-    yearday: c_int,
-    dst: c_int,
-    offset: c_long,
-    zone: *const c_char,
-}
-
-impl Default for Tm {
-    fn default() -> Tm {
-        Tm {
-            second: 0,
-            minute: 0,
-            hour: 0,
-            day: 0,
-            month: 0,
-            year: 0,
-            weekday: 0,
-            yearday: 0,
-            dst: 0,
-            offset: 0,
-            zone: std::ptr::null(),
-        }
-    }
-}
-
-unsafe extern "C" {
-    fn localtime_r(time: *const c_long, result: *mut Tm) -> *mut Tm;
+    let plural = if count == 1 { "" } else { "s" };
+    format!("({count} {unit}{plural})")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn names_go_down_each_column_then_across() {
@@ -196,20 +162,35 @@ mod tests {
     }
 
     #[test]
-    fn sizes_show_with_one_decimal_below_ten_of_a_unit() {
+    fn sizes_show_in_binary_units_with_one_decimal_below_ten() {
         assert_eq!(size_text(512), "512 B");
-        assert_eq!(size_text(4_200_000), "4.2 MB");
-        assert_eq!(size_text(42_000_000), "42 MB");
-        assert_eq!(size_text(999_999), "1.0 MB");
-        assert_eq!(size_text(1_500), "1.5 kB");
+        assert_eq!(size_text(1023), "1023 B");
+        assert_eq!(size_text(4300), "4.2 KiB");
+        assert_eq!(size_text(4_404_019), "4.2 MiB");
+        assert_eq!(size_text(1_181_116_006), "1.1 GiB");
+        assert_eq!(size_text(2 << 40), "2.0 TiB");
+        assert_eq!(size_text(43_008), "42 KiB");
+        assert_eq!(size_text(1024 * 1024 - 1), "1.0 MiB");
+        assert!(columns_of(&size_text(1023 * 1024)) <= SIZE);
+    }
+
+    fn columns_of(text: &str) -> usize {
+        crate::text::columns(text)
     }
 
     #[test]
-    fn dates_show_as_year_month_day_hour_and_minute() {
-        let text = date_text(SystemTime::now());
-        let shape: String = (text.chars())
-            .map(|c| if c.is_ascii_digit() { '0' } else { c })
-            .collect();
-        assert_eq!(shape, "0000-00-00 00:00");
+    fn ages_count_the_largest_whole_unit_since_the_time() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let age = |seconds: u64| age_text(now - Duration::from_secs(seconds), now);
+        assert_eq!(age(30), "(now)");
+        assert_eq!(age(180), "(3 min)");
+        assert_eq!(age(2 * 3600), "(2 hours)");
+        assert_eq!(age(3600), "(1 hour)");
+        assert_eq!(age(2 * 86_400), "(2 days)");
+        assert_eq!(age(21 * 86_400), "(3 weeks)");
+        assert_eq!(age(150 * 86_400), "(5 months)");
+        assert_eq!(age(800 * 86_400), "(2 years)");
+        assert_eq!(age_text(now + Duration::from_secs(5), now), "(now)");
+        assert!(columns_of(&age(330 * 86_400)) <= AGE);
     }
 }

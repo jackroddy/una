@@ -43,22 +43,24 @@ pub(crate) enum Typed {
 const COMMANDS: [&str; 3] = ["cd", "ls", "touch"];
 
 impl Typed {
-    /// The filter the word at `caret` sets. A word with a `/`, a flag,
-    /// and a command name typed in full set none.
+    /// The filter the word at `caret` sets on the folder it points into:
+    /// its part after its last `/`. A flag, and a command name typed in
+    /// full, set none.
     pub(crate) fn at(line: &str, caret: usize) -> Typed {
         let at = at(line, caret);
-        let name = &at.word.text;
-        let pattern = &at.word.pattern;
+        let last = |text: &str| text.rfind('/').map_or(0, |i| i + 1);
+        let whole = &at.word.text;
+        let name = &whole[last(whole)..];
+        let pattern = &at.word.pattern[last(&at.word.pattern)..];
         if name.is_empty()
-            || name.contains('/')
-            || name.starts_with('-')
-            || (at.index == 0 && COMMANDS.contains(&name.as_str()))
+            || whole.starts_with('-')
+            || (at.index == 0 && COMMANDS.contains(&whole.as_str()))
         {
             Typed::Nothing
         } else if glob::is_glob(pattern) {
-            Typed::Glob(pattern.clone())
+            Typed::Glob(pattern.to_string())
         } else {
-            Typed::Prefix(name.clone())
+            Typed::Prefix(name.to_string())
         }
     }
 
@@ -227,14 +229,17 @@ mod tests {
     }
 
     #[test]
-    fn the_typed_word_is_the_one_at_the_caret_unless_it_is_a_command_flag_or_path() {
+    fn the_typed_word_is_the_part_after_the_last_slash_of_the_one_at_the_caret() {
         assert_eq!(Typed::at("chap", 4), Typed::Prefix("chap".into()));
         assert_eq!(Typed::at("cd chap", 7), Typed::Prefix("chap".into()));
         assert_eq!(Typed::at("cd chapter", 5), Typed::Prefix("ch".into()));
         assert_eq!(Typed::at("cd", 2), Typed::Nothing);
         assert_eq!(Typed::at("cd ", 3), Typed::Nothing);
         assert_eq!(Typed::at("ls -a", 5), Typed::Nothing);
-        assert_eq!(Typed::at("cd a/b", 6), Typed::Nothing);
+        assert_eq!(Typed::at("cd a/b", 6), Typed::Prefix("b".into()));
+        assert_eq!(Typed::at("~/pro", 5), Typed::Prefix("pro".into()));
+        assert_eq!(Typed::at("cd ../", 6), Typed::Nothing);
+        assert_eq!(Typed::at("x/*.p", 5), Typed::Glob("*.p".into()));
         assert_eq!(Typed::at("ls *.p", 6), Typed::Glob("*.p".into()));
         assert_eq!(Typed::at("my\\ fi", 6), Typed::Prefix("my fi".into()));
     }
