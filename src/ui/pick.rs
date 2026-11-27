@@ -25,17 +25,21 @@ use picking::{Click, Said};
 const COLUMNS: usize = 80;
 const ROWS: usize = 24;
 
-/// The scrollback's rows, with the line being typed.
+/// The tree's row, at the top of the box.
+const TREE_ROW: usize = 0;
+
+/// The rows the tree's lists take under its row while it is open: up
+/// to three names and a count.
+const LIST_ROWS: usize = LISTED + 1;
+
+/// The shell's first row, after the tree's row and a blank row.
+const SHELL_TOP: usize = TREE_ROW + 2;
+
+/// The scrollback's rows, with the line being typed on the last.
 const SHELL_ROWS: usize = 5;
 
-/// The tree's rows: the row of folders, a list, and its count.
-const TREE_ROWS: usize = 1 + LISTED + 1;
-
-/// The row the tree starts on, after the shell and a blank row.
-const TREE_TOP: usize = SHELL_ROWS + 1;
-
-/// The row of the filters, after the tree and a blank row.
-const HEADER_ROW: usize = TREE_TOP + TREE_ROWS + 1;
+/// The row of the filters, after the shell and a blank row.
+const HEADER_ROW: usize = SHELL_TOP + SHELL_ROWS + 1;
 
 /// How long the tree takes to slide to a new layout.
 const SLIDE_MS: f32 = 80.0;
@@ -110,7 +114,7 @@ pub(super) struct Drawn {
     /// The list's items, each with its row under the tree's row and
     /// what a click on it does.
     items: Vec<(Item, usize, Click)>,
-    click: Option<Click>,
+    click: Click,
 }
 
 /// The tree as it slides from one layout to the next.
@@ -270,9 +274,12 @@ impl Ui {
                     ..Spec::default()
                 };
                 ui.group(spec, |ui| {
-                    ui.picker_shell(id, picking, grid, colors);
                     ui.picker_tree(picking, grid, colors, &mut clicks);
+                    ui.picker_shell(id, picking, grid, colors);
                     ui.picker_entries(id, picking, grid, colors, &mut clicks);
+
+                    // last, so the lists cover the shell and take its clicks
+                    ui.tree_lists(picking, grid, colors, fill, &mut clicks);
                 });
             });
         });
@@ -327,7 +334,12 @@ impl Ui {
     fn picker_shell(&mut self, id: Id, picking: &Picking, grid: Grid, colors: Colors) {
         let shown = picking.said.len().min(SHELL_ROWS - 1);
         let first = picking.said.len() - shown;
-        for (row, said) in picking.said[first..].iter().enumerate() {
+
+        // the line being typed keeps the shell's last row, where the
+        // tree's lists never reach
+        let live = SHELL_TOP + SHELL_ROWS - 1;
+        for (index, said) in picking.said[first..].iter().enumerate() {
+            let row = live - shown + index;
             match said {
                 Said::Command {
                     prompt,
@@ -354,7 +366,7 @@ impl Ui {
                 ),
             }
         }
-        self.live_line(id, picking, shown, grid, colors);
+        self.live_line(id, picking, live, grid, colors);
     }
 
     /// A prompt on `row`: the folder's name and its mark. Returns the
@@ -462,8 +474,9 @@ impl Ui {
     }
 
     /// The tree's row of folders from the root to the folder the entries
-    /// show, with the lists under them, sliding to a new layout when it
-    /// changes.
+    /// show, sliding to a new layout when it changes. The row takes a
+    /// click as a whole to open or close the lists, and while they are
+    /// open each node takes its own.
     fn picker_tree(
         &mut self,
         picking: &mut Picking,
@@ -510,69 +523,150 @@ impl Ui {
         slide.progress = progress;
 
         let cell = grid.cell;
-        let middle = grid.at(0, TREE_TOP).y + cell.height / 2;
-        let path_line = (3 * self.scale as i32 / 240).max(1);
-        let lefts: Vec<i32> = (slide.to.iter())
-            .map(|drawn| {
-                let from = slide.from.get(&drawn.key).copied().unwrap_or(drawn.left);
-                lerp(from, drawn.left, progress)
-            })
-            .collect();
-        let width = NODE as i32 * cell.width;
-        for pair in lefts.windows(2) {
-            let line = Rect {
-                x: pair[0] + width + cell.width / 2,
-                y: middle - path_line / 2,
-                width: pair[1] - pair[0] - width - cell.width,
-                height: path_line,
-            };
-            self.fill_rect(line, colors.light, 0);
-        }
-        let to = slide.to.clone();
-        let gone = slide.gone.clone();
+        let row = Spec {
+            id: self.id("tree row"),
+            width: Length::Px(grid.columns as i32 * cell.width),
+            height: Length::Px(cell.height),
+            float: Some(grid.at(0, TREE_ROW)),
+            click: true,
+            cursor: Some(Cursor::Pointer),
+            ..Spec::default()
+        };
+        let open = picking.tree_open;
         let fading = progress < 1.0;
-        for (index, drawn) in to.iter().enumerate() {
-            let known = picking.slide.from.contains_key(&drawn.key);
-            let node_alpha = if fading && !known { progress } else { 1.0 };
-            let steady = picking.slide.steady.contains(&drawn.key);
-            let list_alpha = if fading && !steady { progress } else { 1.0 };
-            self.keyed(("node", &drawn.key), |ui| {
-                let at = lefts[index];
-                if let Some(click) = ui.tree_node(drawn, at, node_alpha, grid, colors) {
-                    clicks.push(click);
-                }
-                let shift = at - drawn.left;
-                ui.tree_list(drawn, shift, list_alpha, grid, colors, clicks);
-            });
-        }
-        if fading {
-            for drawn in &gone {
-                self.keyed(("gone", &drawn.key), |ui| {
-                    let alpha = 1.0 - progress;
-                    if !to.iter().any(|new| new.key == drawn.key) {
-                        ui.tree_node(drawn, drawn.left, alpha, grid, colors);
-                    }
-                    let shift = drawn.left - drawn.node.column as i32 * cell.width;
-                    ui.tree_list(drawn, shift, alpha, grid, colors, &mut Vec::new());
+        let lefts = slide_lefts(slide);
+        let to = slide.to.clone();
+        let slide = &picking.slide;
+
+        // the nodes sit inside the row, so a click on a node that takes
+        // none goes to the row
+        let mut nodes = Vec::new();
+        let signal = self.group(row, |ui| {
+            let middle = cell.height / 2;
+            let path_line = (3 * ui.scale as i32 / 240).max(1);
+            let width = NODE as i32 * cell.width;
+            for pair in lefts.windows(2) {
+                let line = Rect {
+                    x: pair[0] + width + cell.width / 2,
+                    y: middle - path_line / 2,
+                    width: pair[1] - pair[0] - width - cell.width,
+                    height: path_line,
+                };
+                ui.fill_rect(line, colors.light, 0);
+            }
+            for (index, drawn) in to.iter().enumerate() {
+                let known = slide.from.contains_key(&drawn.key);
+                let alpha = if fading && !known { progress } else { 1.0 };
+                ui.keyed(("node", &drawn.key), |ui| {
+                    let at = lefts[index];
+                    nodes.extend(ui.tree_node(drawn, at, alpha, open, grid, colors));
                 });
             }
+            if !fading {
+                return;
+            }
+            for drawn in &slide.gone {
+                if to.iter().any(|new| new.key == drawn.key) {
+                    continue;
+                }
+                ui.keyed(("gone", &drawn.key), |ui| {
+                    let alpha = 1.0 - progress;
+                    ui.tree_node(drawn, drawn.left, alpha, false, grid, colors);
+                });
+            }
+        });
+        clicks.extend(nodes);
+        if signal.clicked {
+            clicks.push(Click::Tree);
         }
     }
 
-    /// One node of the tree's row with its left edge at `left`, and a
-    /// tooltip with its whole name when the name is cut. Returns what a
-    /// click on it does.
+    /// The tree's lists, sliding down under its row over the shell while
+    /// it opens and back up while it closes, on the box's `fill` so the
+    /// shell does not show through.
+    fn tree_lists(
+        &mut self,
+        picking: &Picking,
+        grid: Grid,
+        colors: Colors,
+        fill: Rgba,
+        clicks: &mut Vec<Click>,
+    ) {
+        let id = Id(hash(picking.id.0, "tree open").max(1));
+        let target = if picking.tree_open { 1.0 } else { 0.0 };
+        let open = self.animate_over(id, target, SLIDE_MS);
+        if open == 0.0 {
+            return;
+        }
+        let cell = grid.cell;
+        let band = LIST_ROWS as i32 * cell.height;
+        let height = (band as f32 * open).round() as i32;
+        let clickable = picking.tree_open;
+        let slide = &picking.slide;
+        let (progress, fading) = (slide.progress, slide.progress < 1.0);
+        let lefts = slide_lefts(slide);
+        let spec = Spec {
+            width: Length::Px(grid.columns as i32 * cell.width),
+            height: Length::Px(height),
+            float: Some(grid.at(0, TREE_ROW + 1)),
+            clip: true,
+            look: Look {
+                fill: Some(fill),
+                ..Look::default()
+            },
+            ..Spec::default()
+        };
+        let inner = Spec {
+            width: Length::Px(grid.columns as i32 * cell.width),
+            height: Length::Px(band),
+            float: Some(Point {
+                x: 0,
+                y: height - band,
+            }),
+            ..Spec::default()
+        };
+        self.group(spec, |ui| {
+            ui.group(inner, |ui| {
+                for (index, drawn) in slide.to.iter().enumerate() {
+                    let steady = slide.steady.contains(&drawn.key);
+                    let alpha = if fading && !steady { progress } else { 1.0 };
+                    let shift = lefts[index] - drawn.left;
+                    ui.keyed(("list", &drawn.key), |ui| {
+                        let mut taken = Vec::new();
+                        ui.tree_list(drawn, shift, alpha, grid, colors, &mut taken);
+                        if clickable {
+                            clicks.extend(taken);
+                        }
+                    });
+                }
+                if fading {
+                    for drawn in &slide.gone {
+                        let shift = drawn.left - drawn.node.column as i32 * cell.width;
+                        ui.keyed(("gone list", &drawn.key), |ui| {
+                            let alpha = 1.0 - progress;
+                            ui.tree_list(drawn, shift, alpha, grid, colors, &mut Vec::new());
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    /// One node of the tree's row with its left edge at `left`. While
+    /// the tree is `open`, it takes clicks and shows its whole name in a
+    /// tooltip when the name is cut. Returns what a click on it does.
     fn tree_node(
         &mut self,
         drawn: &Drawn,
         left: i32,
         alpha: f32,
+        open: bool,
         grid: Grid,
         colors: Colors,
     ) -> Option<Click> {
         let (node, cell) = (&drawn.node, grid.cell);
-        let id = self.id("node");
-        let hovered = drawn.click.is_some() && self.route.hovered(id);
+        let id = if open { self.id("node") } else { Id::NONE };
+        let hovered = open && self.route.hovered(id);
         let lit = hovered || drawn.border == Border::Accent;
         let has_icon = node.kind != NodeKind::Collapsed && node.path.start > 0;
         let room = if has_icon { ITEM } else { NODE };
@@ -597,15 +691,15 @@ impl Ui {
             height: Length::Px(cell.height),
             float: Some(Point {
                 x: left - half,
-                y: grid.at(0, TREE_TOP).y,
+                y: 0,
             }),
             radius: Style::large(&self.palette).px(self, 6),
             look: Look {
                 border: border.map(|border| faded(border, alpha)),
                 ..Look::default()
             },
-            click: true,
-            cursor: drawn.click.is_some().then_some(Cursor::Pointer),
+            click: open,
+            cursor: open.then_some(Cursor::Pointer),
             ..Spec::default()
         };
         let text = fit(&node.text, room);
@@ -623,12 +717,13 @@ impl Ui {
         if text != node.text {
             self.tooltip(signal, &node.text);
         }
-        drawn.click.clone().filter(|_| signal.clicked)
+        signal.clicked.then(|| drawn.click.clone())
     }
 
-    /// A node's list, moved `shift` pixels from where its layout put it:
-    /// a line down from under the node's first cell, a tick into each
-    /// item of the first column, and the items, each cut to `ITEM` cells.
+    /// A node's list from the top of its parent, moved `shift` pixels
+    /// from where its layout put it: a line down from under the node's
+    /// first cell, a tick into each item of the first column, and the
+    /// items, each cut to `ITEM` cells.
     fn tree_list(
         &mut self,
         drawn: &Drawn,
@@ -647,7 +742,7 @@ impl Ui {
         let Some(last_row) = first.clone().map(|(_, row, _)| *row).max() else {
             return;
         };
-        let top = grid.at(0, TREE_TOP + 1).y;
+        let top = 0;
         let middle = |row: usize| top + row as i32 * cell.height + cell.height / 2;
         let down = Rect {
             x,
@@ -669,7 +764,7 @@ impl Ui {
         for (index, (item, row, click)) in items.iter().enumerate() {
             let text = fit(&item.text, ITEM);
             let width = columns(&text);
-            let mut at = grid.at(item.column, TREE_TOP + 1 + row);
+            let mut at = grid.at(item.column, *row);
             at.x += shift;
             let mut clicked = false;
             self.keyed(index, |ui| {
@@ -902,6 +997,16 @@ impl Ui {
     }
 }
 
+/// Where each node of the slide's layout is drawn now, in pixels.
+fn slide_lefts(slide: &Slide) -> Vec<i32> {
+    (slide.to.iter())
+        .map(|drawn| {
+            let from = slide.from.get(&drawn.key).copied().unwrap_or(drawn.left);
+            lerp(from, drawn.left, slide.progress)
+        })
+        .collect()
+}
+
 /// The tree's layout for the folder in view: each node with its border,
 /// its list and what a click on it does.
 fn tree_layout(picking: &Picking, grid: Grid) -> Vec<Drawn> {
@@ -922,9 +1027,9 @@ fn tree_layout(picking: &Picking, grid: Grid) -> Vec<Drawn> {
         .map(|node| {
             let path = &chain[node.path.start].1;
             let (key, click) = match node.kind {
-                NodeKind::Collapsed => (PathBuf::new(), Some(Click::Expand(node.path.clone()))),
-                NodeKind::Current if *path == picking.current => (path.clone(), None),
-                _ => (path.clone(), Some(Click::Cd(path.clone()))),
+                NodeKind::Collapsed => (PathBuf::new(), Click::Expand(node.path.clone())),
+                NodeKind::Current if *path == picking.current => (path.clone(), Click::Tree),
+                _ => (path.clone(), Click::Cd(path.clone())),
             };
             let border = match node.kind {
                 NodeKind::Current => Border::Accent,
@@ -1031,6 +1136,17 @@ mod tests {
     // centred at (94, 64), so the grid starts at (120, 80)
     const GRID: Point = Point { x: 120, y: 80 };
 
+    /// The first row of entries, under the header.
+    const ENTRY_ROW: usize = HEADER_ROW + 1;
+
+    /// The shell's last row, where the line is typed.
+    const LIVE_ROW: usize = SHELL_TOP + SHELL_ROWS - 1;
+
+    /// A click on the tree's row, on the current folder's node.
+    fn click_row() -> Vec<Event> {
+        click(cell(79, TREE_ROW), 1)
+    }
+
     fn cell(column: usize, row: usize) -> (f64, f64) {
         let x = GRID.x + column as i32 * 12 + 6;
         let y = GRID.y + row as i32 * 25 + 12;
@@ -1119,7 +1235,7 @@ mod tests {
 
     /// The colour an entry's name `shown` was drawn in.
     fn color_of(frame: &Frame, shown: &str) -> Rgba {
-        let entries = GRID.y + 13 * 25;
+        let entries = GRID.y + ENTRY_ROW as i32 * 25;
         (frame.scene.shapes.iter())
             .find_map(|shape| match shape {
                 Shape::Text {
@@ -1227,7 +1343,7 @@ mod tests {
             &dir,
             PickMode::Open,
             None,
-            vec![click(cell(3, 13), 1), click(cell(3, 13), 900)],
+            vec![click(cell(3, ENTRY_ROW), 1), click(cell(3, ENTRY_ROW), 900)],
         );
         assert!(frames[1].shows("cd drafts"));
         assert!(frames[1].shows("plan.txt"));
@@ -1250,7 +1366,7 @@ mod tests {
         ];
         let (frames, _) = pick(&dir, PickMode::Open, None, steps);
         let live = |frame: &Frame, text: &str| {
-            (frame.rects_of(text).iter()).any(|rect| rect.y == GRID.y + 2 * 25)
+            (frame.rects_of(text).iter()).any(|rect| rect.y == GRID.y + LIVE_ROW as i32 * 25)
         };
         assert!(live(&frames[5], "l"));
 
@@ -1289,9 +1405,9 @@ mod tests {
         for i in 0..30 {
             fs::write(here.join(format!("f{i:02}.txt")), "").unwrap();
         }
-        let (frames, _) = pick(&here, PickMode::Open, None, vec![]);
-        let frame = &frames[0];
-        let tree_row = GRID.y + TREE_TOP as i32 * 25;
+        let (frames, _) = pick(&here, PickMode::Open, None, vec![click_row(), vec![]]);
+        let frame = &frames[2];
+        let tree_row = GRID.y + TREE_ROW as i32 * 25;
         let in_tree = |text: &str| {
             (frame.rects_of(text).into_iter())
                 .find(|rect| rect.y == tree_row)
@@ -1316,7 +1432,10 @@ mod tests {
         // 30 names 9 cells wide fit 7 across in 80 cells, in 5 rows
         // going down each column, so f05 heads the second
         let first = frame.rect_of("f00.txt");
-        assert_eq!((first.x, first.y), (GRID.x + 24, GRID.y + 13 * 25));
+        assert_eq!(
+            (first.x, first.y),
+            (GRID.x + 24, GRID.y + ENTRY_ROW as i32 * 25)
+        );
         let second = frame.rect_of("f05.txt");
         assert_eq!(second.y, first.y);
         assert!(second.x > first.x);
@@ -1328,12 +1447,12 @@ mod tests {
         let here = dir.join("here");
         fs::create_dir(&here).unwrap();
         let parent = dir.file_name().unwrap().to_string_lossy().into_owned();
-        let on = cell(49, TREE_TOP);
-        let mut steps = vec![vec![test::move_to(on)]];
+        let on = cell(49, TREE_ROW);
+        let mut steps = vec![click_row(), vec![test::move_to(on)]];
         steps.extend(vec![Vec::new(); 7]);
         let (frames, _) = pick(&here, PickMode::Open, None, steps);
-        assert!(!frames[1].shows(&parent));
-        assert!(frames[8].shows(&parent));
+        assert!(!frames[2].shows(&parent));
+        assert!(frames[9].shows(&parent));
     }
 
     #[test]
@@ -1369,17 +1488,17 @@ mod tests {
         }
         let here = dir.join("here");
         fs::create_dir(&here).unwrap();
-        let (frames, _) = pick(&here, PickMode::Open, None, vec![]);
-        assert!(!frames[0].shows("a4"));
-        let more = frames[0].rect_of("(+2)");
+        let (frames, _) = pick(&here, PickMode::Open, None, vec![click_row(), vec![]]);
+        assert!(!frames[2].shows("a4"));
+        let more = frames[2].rect_of("(+2)");
         let at = (more.x as f64 + 6.0, more.y as f64 + 12.0);
-        let steps = vec![click(at, 1), Vec::new()];
+        let steps = vec![click_row(), Vec::new(), click(at, 900), Vec::new()];
         let (frames, _) = pick(&here, PickMode::Open, None, steps);
-        assert!(frames[1].shows("a4"));
-        assert!(frames[1].shows("a5"));
+        assert!(frames[3].shows("a4"));
+        assert!(frames[3].shows("a5"));
 
         // the old list fades out over the slide, then is gone
-        assert!(!frames[2].shows("(+2)"));
+        assert!(!frames[4].shows("(+2)"));
     }
 
     #[test]
@@ -1410,7 +1529,13 @@ mod tests {
         assert_eq!(kept.history, ["cd drafts"]);
 
         let (frames, _) = pick(&dir, PickMode::Open, Some(memory), vec![]);
-        assert_eq!(frames[0].rect_of("drafts").x, GRID.x);
+        let prompt = GRID.y + LIVE_ROW as i32 * 25;
+        let drafts = frames[0].rects_of("drafts");
+        assert!(
+            drafts
+                .iter()
+                .any(|rect| rect.x == GRID.x && rect.y == prompt)
+        );
     }
 
     /// The frames of an `Open` picker in `dir`, one for each window size,
@@ -1463,23 +1588,23 @@ mod tests {
 
     #[test]
     fn the_entries_fill_the_rows_under_the_header_and_scroll_past_them() {
-        // 24 rows leave 11 for the entries under the header
-        let dir = chapters("pick-rows-fit", 44);
+        // 24 rows leave 15 for the entries under the header
+        let dir = chapters("pick-rows-fit", 60);
         let bottom = GRID.y + 24 * 25;
         let frame = &sized(&dir, &[WINDOW])[0];
-        assert_eq!(rows_shown(frame, 11, bottom), 11);
+        assert_eq!(rows_shown(frame, 15, bottom), 15);
         assert!(!thumb(frame, GRID.x + 960));
 
-        // 60 names need 15 rows, so 11 show and a scroll bar with them
-        let dir = chapters("pick-rows-more", 60);
+        // 80 names need 20 rows, so 15 show and a scroll bar with them
+        let dir = chapters("pick-rows-more", 80);
         let frame = &sized(&dir, &[WINDOW])[0];
-        assert_eq!(rows_shown(frame, 15, bottom), 11);
+        assert_eq!(rows_shown(frame, 20, bottom), 15);
         assert!(thumb(frame, GRID.x + 960));
     }
 
     #[test]
     fn a_box_shrunk_to_fit_the_window_shows_the_rows_it_has_room_for() {
-        // 560 - 64 pixels hold 19 rows of 25, leaving 6 for the
+        // 560 - 64 pixels hold 19 rows of 25, leaving 10 for the
         // entries; the box is 507 high, so the grid starts at 26 + 16
         let small = Size {
             width: 1200,
@@ -1487,7 +1612,7 @@ mod tests {
         };
         let dir = chapters("pick-rows-small", 60);
         let frame = &sized(&dir, &[small, small])[1];
-        assert_eq!(rows_shown(frame, 15, 42 + 19 * 25), 6);
+        assert_eq!(rows_shown(frame, 15, 42 + 19 * 25), 10);
         assert!(thumb(frame, GRID.x + 960));
     }
 
@@ -1498,9 +1623,9 @@ mod tests {
             height: 480,
         };
         let dir = chapters("pick-rows-grow", 44);
-        // 16 rows at 480, 3 of them for the entries, in a grid from 40
+        // 16 rows at 480, 7 of them for the entries, in a grid from 40
         let frames = sized(&dir, &[small, small, WINDOW]);
-        assert_eq!(rows_shown(&frames[1], 11, 40 + 16 * 25), 3);
+        assert_eq!(rows_shown(&frames[1], 11, 40 + 16 * 25), 7);
         assert_eq!(rows_shown(&frames[2], 11, GRID.y + 24 * 25), 11);
     }
 
@@ -1535,7 +1660,7 @@ mod tests {
     }
 
     fn entries_shown(frame: &Frame, names: &[&str]) -> Vec<bool> {
-        let top = GRID.y + 13 * 25;
+        let top = GRID.y + ENTRY_ROW as i32 * 25;
         (names.iter())
             .map(|name| (frame.rects_of(name).iter()).any(|rect| rect.y >= top))
             .collect()
@@ -1560,7 +1685,7 @@ mod tests {
         let frame = after_typing(&home, "notes", &[], "~/");
         assert_eq!(entries_shown(&frame, &HOME_NAMES), [true; 4]);
         assert_eq!(entries_shown(&frame, &["a.pdf"]), [false]);
-        assert_eq!(frame.rect_of("notes").y, GRID.y);
+        assert_eq!(frame.rect_of("notes").y, GRID.y + LIVE_ROW as i32 * 25);
     }
 
     #[test]
@@ -1582,7 +1707,7 @@ mod tests {
         assert!(frame.shows("cd ~/projects/"));
         assert_eq!(entries_shown(frame, &["p.txt"]), [true]);
         let palette = crate::theme::Palette::default();
-        let tree_row = GRID.y + TREE_TOP as i32 * 25;
+        let tree_row = GRID.y + TREE_ROW as i32 * 25;
         let projects = (frame.rects_of("projects").into_iter())
             .find(|rect| rect.y == tree_row)
             .unwrap();
@@ -1595,7 +1720,7 @@ mod tests {
         let frame = after_typing(&home, "notes/sub", &[], "cd ../");
         assert_eq!(entries_shown(&frame, &["a.pdf", "sub/"]), [true, true]);
         let palette = crate::theme::Palette::default();
-        let tree_row = GRID.y + TREE_TOP as i32 * 25;
+        let tree_row = GRID.y + TREE_ROW as i32 * 25;
         assert_eq!(border_at(&frame, tree_row), [palette.accent]);
 
         // previewing a folder inside the current one dims its border
@@ -1645,8 +1770,8 @@ mod tests {
         let dir = fixture("pick-hover");
         let palette = crate::theme::Palette::default();
         let steps = vec![
-            vec![test::move_to(cell(25, 13))],
-            vec![test::move_to(cell(3, 13))],
+            vec![test::move_to(cell(25, ENTRY_ROW))],
+            vec![test::move_to(cell(3, ENTRY_ROW))],
         ];
         let (frames, _) = pick(&dir, PickMode::Open, None, steps);
 
@@ -1664,7 +1789,7 @@ mod tests {
         let steps = vec![
             typed("n"),
             press(Key::Tab),
-            vec![test::move_to(cell(3, 13))],
+            vec![test::move_to(cell(3, ENTRY_ROW))],
         ];
         let (frames, _) = pick(&dir, PickMode::Open, None, steps);
         let frame = &frames[3];
@@ -1693,7 +1818,7 @@ mod tests {
             ui.pick_file(id, &request);
         };
         let frames = frames(WINDOW, steps, &mut picker);
-        let tree_row = GRID.y + TREE_TOP as i32 * 25;
+        let tree_row = GRID.y + TREE_ROW as i32 * 25;
         let notes_x = |frame: &Frame| {
             (frame.rects_of("notes").into_iter())
                 .find(|rect| rect.y == tree_row)
@@ -1719,12 +1844,13 @@ mod tests {
         // tree has slid to it by the third
         let steps = vec![
             Vec::new(),
+            click_row(),
             Vec::new(),
-            vec![test::move_to(cell(3, TREE_TOP + 2))],
-            vec![test::move_to(cell(38, TREE_TOP))],
+            vec![test::move_to(cell(3, TREE_ROW + 2))],
+            vec![test::move_to(cell(38, TREE_ROW))],
         ];
         let (frames, _) = pick_in(&start, Some(&home), PickMode::Open, None, steps);
-        let frames = &frames[2..];
+        let frames = &frames[3..];
         let color = |frame: &Frame, shown: &str, y: i32| {
             (frame.scene.shapes.iter())
                 .find_map(|shape| match shape {
@@ -1736,7 +1862,7 @@ mod tests {
                 .unwrap()
         };
         let palette = crate::theme::Palette::default();
-        let (row, list) = (GRID.y + TREE_TOP as i32 * 25, GRID.y + 7 * 25);
+        let (row, list) = (GRID.y + TREE_ROW as i32 * 25, GRID.y + 25);
 
         // ~, notes and sub sit at columns 0, 35 and 70, and ~ lists
         // projects/, cut to 8 cells, then prose/ and x.txt
@@ -1750,5 +1876,135 @@ mod tests {
             color(&frames[2], "prose/", list + 25),
             palette.light_foreground
         );
+    }
+
+    /// The rectangle of the text `shown` drawn on `row` of the grid.
+    fn on_row(frame: &Frame, shown: &str, row: usize) -> Option<Rect> {
+        let y = GRID.y + row as i32 * 25;
+        frame.rects_of(shown).into_iter().find(|rect| rect.y == y)
+    }
+
+    #[test]
+    fn the_tree_sits_on_top_as_one_row_with_no_lists_until_it_is_clicked() {
+        let dir = scratch_dir("pick-collapsed");
+        fs::write(dir.join("x1"), "").unwrap();
+        let here = dir.join("here");
+        fs::create_dir(&here).unwrap();
+        let parent = fit(&dir.file_name().unwrap().to_string_lossy(), ITEM);
+        let steps = vec![click(cell(25, TREE_ROW), 1), Vec::new()];
+        let (frames, _) = pick(&here, PickMode::Open, None, steps);
+        assert!(on_row(&frames[0], "here", TREE_ROW).is_some());
+        assert!(on_row(&frames[0], &parent, TREE_ROW).is_some());
+        assert!(!frames[0].shows("x1"));
+
+        // a click on the node tmp opens the lists and runs no cd
+        assert!(frames[2].shows("x1"));
+        assert!(!frames[2].shows("cd /tmp"));
+        assert!(on_row(&frames[2], "here", LIVE_ROW).is_some());
+    }
+
+    #[test]
+    fn while_the_tree_is_collapsed_only_the_row_takes_a_click() {
+        let dir = scratch_dir("pick-collapsed-click");
+        fs::write(dir.join("x1"), "").unwrap();
+        let here = dir.join("here");
+        fs::create_dir(&here).unwrap();
+
+        // where x1 shows once the tree is open, the shell takes nothing
+        let (frames, _) = pick(&here, PickMode::Open, None, vec![click_row(), vec![]]);
+        let x1 = frames[2].rect_of("x1");
+        let at = (x1.x as f64 + 6.0, x1.y as f64 + 12.0);
+        let (frames, answers) = pick(&here, PickMode::Open, None, vec![click(at, 1), vec![]]);
+        assert!(!frames[2].shows("x1"));
+        assert!(answers.is_empty());
+        assert!(!frames[2].shows(&dir.join("x1").display().to_string()));
+    }
+
+    #[test]
+    fn the_open_lists_cover_the_shell_and_nothing_below_them_moves() {
+        let dir = scratch_dir("pick-cover");
+        for name in ["x1", "x2", "x3", "x4"] {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        let here = dir.join("here");
+        fs::create_dir(&here).unwrap();
+        fs::write(here.join("f.txt"), "").unwrap();
+        let steps = vec![
+            typed("ls"),
+            press(Key::Enter),
+            typed("ls"),
+            press(Key::Enter),
+            click_row(),
+            Vec::new(),
+        ];
+        let (frames, _) = pick(&here, PickMode::Open, None, steps);
+        let (closed, open) = (&frames[4], &frames[6]);
+
+        // the shell's rows from 2 to 6 hold two commands and the line,
+        // and the entries start on row 9
+        for frame in [closed, open] {
+            assert_eq!(frame.rects_of("ls").len(), 2);
+            assert!(on_row(frame, "here", LIVE_ROW).is_some());
+            assert!(on_row(frame, "f.txt", ENTRY_ROW).is_some());
+        }
+
+        // the lists take rows 1 to 4 on the box's fill, drawn after the
+        // shell, so its rows 4 and 5 hide under them and row 6 shows
+        assert!(on_row(open, "(+1)", 4).is_some());
+        let fill = crate::theme::Palette::default().dark_background;
+        let shapes = &open.scene.shapes;
+        let band = (shapes.iter()).position(|shape| {
+            matches!(shape, Shape::Rect { rect, color } if *color == fill
+                && rect.y == GRID.y + 25 && rect.height == 4 * 25)
+        });
+        let prompt = (shapes.iter()).position(|shape| {
+            matches!(shape, Shape::Text { text, at, .. } if text == "ls"
+                && at.y == GRID.y + 4 * 25)
+        });
+        assert!(band.unwrap() > prompt.unwrap());
+    }
+
+    #[test]
+    fn the_tree_collapses_on_a_second_click_on_its_row() {
+        let dir = scratch_dir("pick-second-click");
+        fs::write(dir.join("x1"), "").unwrap();
+        let here = dir.join("here");
+        fs::create_dir(&here).unwrap();
+        let steps = vec![
+            click_row(),
+            Vec::new(),
+            click(cell(79, TREE_ROW), 900),
+            Vec::new(),
+        ];
+        let (frames, _) = pick(&here, PickMode::Open, None, steps);
+        assert!(frames[2].shows("x1"));
+        assert!(!frames[4].shows("x1"));
+    }
+
+    #[test]
+    fn the_tree_collapses_after_a_command_and_after_the_cd_a_click_in_it_runs() {
+        let dir = scratch_dir("pick-after-command");
+        fs::create_dir(dir.join("x1")).unwrap();
+        let here = dir.join("here");
+        fs::create_dir(&here).unwrap();
+        let steps = vec![
+            click_row(),
+            Vec::new(),
+            typed("ls"),
+            press(Key::Enter),
+            Vec::new(),
+        ];
+        let (frames, _) = pick(&here, PickMode::Open, None, steps);
+        assert!(frames[2].shows("x1/"));
+        assert!(!frames[5].shows("x1/"));
+
+        let (frames, _) = pick(&here, PickMode::Open, None, vec![click_row(), vec![]]);
+        let x1 = frames[2].rect_of("x1/");
+        let at = (x1.x as f64 + 6.0, x1.y as f64 + 12.0);
+        let steps = vec![click_row(), Vec::new(), click(at, 900), Vec::new()];
+        let (frames, _) = pick(&here, PickMode::Open, None, steps);
+        assert!(frames[3].shows(&format!("cd {}", dir.join("x1").display())));
+        assert!(on_row(&frames[4], "x1", LIVE_ROW).is_some());
+        assert_eq!(frames[4].rects_of("x1/").len(), 0);
     }
 }

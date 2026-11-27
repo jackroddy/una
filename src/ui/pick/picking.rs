@@ -53,6 +53,9 @@ pub(in crate::ui) struct Picking {
     memory: Memory,
     memory_path: Option<PathBuf>,
 
+    /// The tree shows its lists, over the shell.
+    pub tree_open: bool,
+
     /// The tree node whose whole list shows, by the folders of the path
     /// it stands for.
     pub expanded: Option<Range<usize>>,
@@ -87,6 +90,9 @@ pub(in crate::ui) enum Click {
     /// Shows or hides the whole list of the tree node standing for
     /// these folders of the path.
     Expand(Range<usize>),
+
+    /// Opens the tree's lists, or closes them.
+    Tree,
 }
 
 fn list_folder(waker: &Option<Waker>, path: &Path) -> Folder {
@@ -127,6 +133,7 @@ impl Picking {
             confirm: None,
             memory,
             memory_path,
+            tree_open: false,
             expanded: None,
             rewind: false,
             reveal: false,
@@ -178,7 +185,6 @@ impl Picking {
     fn cd(&mut self, path: PathBuf) {
         self.last = Some(std::mem::replace(&mut self.current, path));
         self.ls = Ls::default();
-        self.expanded = None;
         self.rewind = true;
     }
 
@@ -196,6 +202,8 @@ impl Picking {
         }
         self.complete = None;
         self.recall = None;
+        self.tree_open = false;
+        self.expanded = None;
         let listings = &self.listings;
         let entries = |path: &Path| {
             (listings.get(path)).map_or_else(Vec::new, |folder| folder.entries().to_vec())
@@ -411,9 +419,22 @@ impl Picking {
                 self.expanded = (!open).then_some(range);
                 return None;
             }
+            Click::Tree => {
+                if self.tree_open {
+                    self.close_tree();
+                } else {
+                    self.tree_open = true;
+                }
+                return None;
+            }
         };
         self.line.clear();
         self.execute(&command, false)
+    }
+
+    fn close_tree(&mut self) {
+        self.tree_open = false;
+        self.expanded = None;
     }
 
     /// Keeps the last folder and the history for the next picker.
