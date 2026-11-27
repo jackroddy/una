@@ -43,9 +43,6 @@ pub struct PickFile<'a> {
     /// The folder it opens in when its memory has none.
     pub start: &'a Path,
 
-    /// A pattern the picker starts with, such as `*.pdf`, or none.
-    pub pattern: Option<&'a str>,
-
     /// The text the line starts with, such as a name to save as.
     pub line: &'a str,
 }

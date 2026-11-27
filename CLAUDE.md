@@ -31,6 +31,13 @@ never a reason for a design choice.
 texture at that size, on whole pixels. Text is never scaled. Anything drawn
 scaled, such as a drag ghost, leaves its text out.
 
+**No key hints.** No panel, screen or widget in una or its apps shows which
+key to press. una-53a161 removes the ones there are.
+
+**No imposed file filters.** A file picker never opens filtered, and una
+gives an app no way to make it. Only what the user types filters it. An
+extension is only letters in a name.
+
 ## conventions
 
 **Formatting.** Stock rustfmt, with no configuration. Do not add a

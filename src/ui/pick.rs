@@ -1070,11 +1070,10 @@ mod tests {
     fn pick(
         dir: &Path,
         mode: PickMode,
-        pattern: Option<&str>,
         memory: Option<PathBuf>,
         steps: Vec<Vec<Event>>,
     ) -> (Vec<Frame>, Vec<Picked>) {
-        pick_in(dir, None, mode, pattern, memory, steps)
+        pick_in(dir, None, mode, memory, steps)
     }
 
     /// `pick`, with `home` as the home folder from the second frame on.
@@ -1082,7 +1081,6 @@ mod tests {
         dir: &Path,
         home: Option<&Path>,
         mode: PickMode,
-        pattern: Option<&str>,
         memory: Option<PathBuf>,
         steps: Vec<Vec<Event>>,
     ) -> (Vec<Frame>, Vec<Picked>) {
@@ -1107,7 +1105,6 @@ mod tests {
                 title: "Pick",
                 mode,
                 start: dir,
-                pattern,
                 line: "",
             };
             let id = ui.id("picker");
@@ -1137,7 +1134,7 @@ mod tests {
     fn in_open_a_name_and_enter_chooses_the_file() {
         let dir = fixture("pick-open");
         let steps = vec![typed("a.pdf"), press(Key::Enter)];
-        let (_, answers) = pick(&dir, PickMode::Open, None, None, steps);
+        let (_, answers) = pick(&dir, PickMode::Open, None, steps);
         assert_eq!(answers, chosen(&[dir.join("a.pdf")]));
     }
 
@@ -1145,7 +1142,7 @@ mod tests {
     fn in_open_many_a_glob_chooses_every_matching_file() {
         let dir = fixture("pick-many");
         let steps = vec![typed("*.pdf"), press(Key::Enter)];
-        let (_, answers) = pick(&dir, PickMode::OpenMany, None, None, steps);
+        let (_, answers) = pick(&dir, PickMode::OpenMany, None, steps);
         assert_eq!(answers, chosen(&[dir.join("a.pdf"), dir.join("b.pdf")]));
     }
 
@@ -1153,10 +1150,10 @@ mod tests {
     fn in_folder_a_folder_and_enter_chooses_it_and_a_dot_chooses_the_current_one() {
         let dir = fixture("pick-folder");
         let steps = vec![typed("drafts"), press(Key::Enter)];
-        let (_, answers) = pick(&dir, PickMode::Folder, None, None, steps);
+        let (_, answers) = pick(&dir, PickMode::Folder, None, steps);
         assert_eq!(answers, chosen(&[dir.join("drafts")]));
         let steps = vec![typed("."), press(Key::Enter)];
-        let (_, answers) = pick(&dir, PickMode::Folder, None, None, steps);
+        let (_, answers) = pick(&dir, PickMode::Folder, None, steps);
         assert_eq!(answers, chosen(std::slice::from_ref(&dir)));
     }
 
@@ -1164,7 +1161,7 @@ mod tests {
     fn in_save_an_existing_file_asks_before_it_is_overwritten() {
         let dir = fixture("pick-save");
         let steps = vec![typed("a.pdf"), press(Key::Enter), typed("x"), typed("y")];
-        let (frames, answers) = pick(&dir, PickMode::Save, None, None, steps);
+        let (frames, answers) = pick(&dir, PickMode::Save, None, steps);
         let question = format!("overwrite {}? [y/N] ", dir.join("a.pdf").display());
         assert!(frames[2].shows(&question));
         assert!(frames[3].shows(&question));
@@ -1175,7 +1172,7 @@ mod tests {
     fn in_save_no_to_a_new_file_leaves_the_question_and_reply_in_the_scrollback() {
         let dir = fixture("pick-create");
         let steps = vec![typed("new.pdf"), press(Key::Enter), typed("n")];
-        let (frames, answers) = pick(&dir, PickMode::Save, None, None, steps);
+        let (frames, answers) = pick(&dir, PickMode::Save, None, steps);
         let asked = format!("create {}? [y/N] n", dir.join("new.pdf").display());
         assert!(frames[3].shows(&asked));
         assert!(answers.is_empty());
@@ -1185,7 +1182,7 @@ mod tests {
     fn ctrl_c_cancels() {
         let dir = fixture("pick-cancel");
         let steps = vec![typed("a.p"), vec![chord("ctrl+c")]];
-        let (_, answers) = pick(&dir, PickMode::Open, None, None, steps);
+        let (_, answers) = pick(&dir, PickMode::Open, None, steps);
         assert_eq!(answers, [Picked::Cancelled]);
     }
 
@@ -1204,7 +1201,7 @@ mod tests {
             press(Key::Tab),
             shift_tab(),
         ];
-        let (frames, _) = pick(&dir, PickMode::Open, None, None, steps);
+        let (frames, _) = pick(&dir, PickMode::Open, None, steps);
         let palette = crate::theme::Palette::default();
         assert!(frames[2].shows("Chapter"));
         assert!(frames[3].shows("Chapters/"));
@@ -1230,7 +1227,6 @@ mod tests {
             &dir,
             PickMode::Open,
             None,
-            None,
             vec![click(cell(3, 13), 1), click(cell(3, 13), 900)],
         );
         assert!(frames[1].shows("cd drafts"));
@@ -1252,7 +1248,7 @@ mod tests {
             press(Key::Down),
             press(Key::Down),
         ];
-        let (frames, _) = pick(&dir, PickMode::Open, None, None, steps);
+        let (frames, _) = pick(&dir, PickMode::Open, None, steps);
         let live = |frame: &Frame, text: &str| {
             (frame.rects_of(text).iter()).any(|rect| rect.y == GRID.y + 2 * 25)
         };
@@ -1278,22 +1274,10 @@ mod tests {
             press(Key::Escape),
             typed("u"),
         ];
-        let (frames, _) = pick(&dir, PickMode::Open, None, None, steps);
+        let (frames, _) = pick(&dir, PickMode::Open, None, steps);
         assert!(frames[3].shows("cd drafts"));
         assert!(frames[4].shows("ls drafts"));
         assert!(frames[6].shows("cd drafts"));
-    }
-
-    #[test]
-    fn the_pattern_shows_as_an_ls_line_and_filters_the_entries() {
-        let dir = fixture("pick-pattern");
-        let (frames, _) = pick(&dir, PickMode::Open, Some("*.pdf"), None, vec![]);
-        let frame = &frames[0];
-        assert!(frame.shows("ls *.pdf"));
-        assert!(frame.shows("a.pdf"));
-        assert!(!frame.shows("notes.txt"));
-        assert_eq!(frame.rect_of("*.pdf").y, GRID.y + HEADER_ROW as i32 * 25);
-        assert_eq!(frame.rect_of("*.pdf").x, GRID.x + 3 * 12);
     }
 
     #[test]
@@ -1305,7 +1289,7 @@ mod tests {
         for i in 0..30 {
             fs::write(here.join(format!("f{i:02}.txt")), "").unwrap();
         }
-        let (frames, _) = pick(&here, PickMode::Open, None, None, vec![]);
+        let (frames, _) = pick(&here, PickMode::Open, None, vec![]);
         let frame = &frames[0];
         let tree_row = GRID.y + TREE_TOP as i32 * 25;
         let in_tree = |text: &str| {
@@ -1347,7 +1331,7 @@ mod tests {
         let on = cell(49, TREE_TOP);
         let mut steps = vec![vec![test::move_to(on)]];
         steps.extend(vec![Vec::new(); 7]);
-        let (frames, _) = pick(&here, PickMode::Open, None, None, steps);
+        let (frames, _) = pick(&here, PickMode::Open, None, steps);
         assert!(!frames[1].shows(&parent));
         assert!(frames[8].shows(&parent));
     }
@@ -1358,7 +1342,7 @@ mod tests {
         fs::write(dir.join("a.txt"), "abc").unwrap();
         fs::write(dir.join("b.txt"), vec![0; 4300]).unwrap();
         let steps = vec![typed("ls -l"), press(Key::Enter)];
-        let (frames, _) = pick(&dir, PickMode::Open, None, None, steps);
+        let (frames, _) = pick(&dir, PickMode::Open, None, steps);
         let frame = &frames[2];
 
         // each entry takes 2 + 5 + 2 + 8 + 1 + 11 cells, so two go across
@@ -1385,12 +1369,12 @@ mod tests {
         }
         let here = dir.join("here");
         fs::create_dir(&here).unwrap();
-        let (frames, _) = pick(&here, PickMode::Open, None, None, vec![]);
+        let (frames, _) = pick(&here, PickMode::Open, None, vec![]);
         assert!(!frames[0].shows("a4"));
         let more = frames[0].rect_of("(+2)");
         let at = (more.x as f64 + 6.0, more.y as f64 + 12.0);
         let steps = vec![click(at, 1), Vec::new()];
-        let (frames, _) = pick(&here, PickMode::Open, None, None, steps);
+        let (frames, _) = pick(&here, PickMode::Open, None, steps);
         assert!(frames[1].shows("a4"));
         assert!(frames[1].shows("a5"));
 
@@ -1409,7 +1393,7 @@ mod tests {
             return;
         }
         let steps = vec![typed("cd locked"), press(Key::Enter)];
-        let (frames, _) = pick(&dir, PickMode::Open, None, None, steps);
+        let (frames, _) = pick(&dir, PickMode::Open, None, steps);
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         let error = format!("ls: cannot read {}: permission denied", locked.display());
         assert!(frames[2].shows(&error));
@@ -1420,17 +1404,17 @@ mod tests {
         let dir = fixture("pick-memory");
         let memory = dir.join("state/una/picker");
         let steps = vec![typed("cd drafts"), press(Key::Enter), vec![chord("ctrl+c")]];
-        pick(&dir, PickMode::Open, None, Some(memory.clone()), steps);
+        pick(&dir, PickMode::Open, Some(memory.clone()), steps);
         let kept = Memory::read(&memory);
         assert_eq!(kept.folder, Some(dir.join("drafts")));
         assert_eq!(kept.history, ["cd drafts"]);
 
-        let (frames, _) = pick(&dir, PickMode::Open, None, Some(memory), vec![]);
+        let (frames, _) = pick(&dir, PickMode::Open, Some(memory), vec![]);
         assert_eq!(frames[0].rect_of("drafts").x, GRID.x);
     }
 
-    /// The frames of an `Open` picker in `dir` filtered to `*.pdf`, one
-    /// for each window size, with no events.
+    /// The frames of an `Open` picker in `dir`, one for each window size,
+    /// with no events.
     fn sized(dir: &Path, windows: &[Size]) -> Vec<Frame> {
         let steps = (windows.iter().enumerate())
             .map(|(i, &window)| (window, i as u64, Vec::new()))
@@ -1440,7 +1424,6 @@ mod tests {
                 title: "Pick",
                 mode: PickMode::Open,
                 start: dir,
-                pattern: Some("*.pdf"),
                 line: "",
             };
             let id = ui.id("picker");
@@ -1547,7 +1530,7 @@ mod tests {
         // a frame after the tree's slide has ended
         steps.push(Vec::new());
         let start = home.join(start);
-        let (mut frames, _) = pick_in(&start, Some(home), PickMode::Open, None, None, steps);
+        let (mut frames, _) = pick_in(&start, Some(home), PickMode::Open, None, steps);
         frames.pop().unwrap()
     }
 
@@ -1594,14 +1577,7 @@ mod tests {
         let home = home("pick-view-tab");
         let steps = vec![Vec::new(), typed("cd ~/proj"), press(Key::Tab), Vec::new()];
         let start = home.join("notes");
-        let (frames, _) = pick_in(
-            &start,
-            Some(home.as_path()),
-            PickMode::Open,
-            None,
-            None,
-            steps,
-        );
+        let (frames, _) = pick_in(&start, Some(home.as_path()), PickMode::Open, None, steps);
         let frame = &frames[4];
         assert!(frame.shows("cd ~/projects/"));
         assert_eq!(entries_shown(frame, &["p.txt"]), [true]);
@@ -1672,7 +1648,7 @@ mod tests {
             vec![test::move_to(cell(25, 13))],
             vec![test::move_to(cell(3, 13))],
         ];
-        let (frames, _) = pick(&dir, PickMode::Open, None, None, steps);
+        let (frames, _) = pick(&dir, PickMode::Open, None, steps);
 
         // the four entries fit on one row, at columns 0, 23, 46 and 69
         assert_eq!(color_of(&frames[1], "a.pdf"), palette.accent);
@@ -1690,7 +1666,7 @@ mod tests {
             press(Key::Tab),
             vec![test::move_to(cell(3, 13))],
         ];
-        let (frames, _) = pick(&dir, PickMode::Open, None, None, steps);
+        let (frames, _) = pick(&dir, PickMode::Open, None, steps);
         let frame = &frames[3];
         assert!(frame.shows("notes.txt "));
         assert_eq!(color_of(frame, "notes.txt"), palette.accent);
@@ -1711,7 +1687,6 @@ mod tests {
                 title: "Pick",
                 mode: PickMode::Open,
                 start: &start,
-                pattern: None,
                 line: "",
             };
             let id = ui.id("picker");
@@ -1748,7 +1723,7 @@ mod tests {
             vec![test::move_to(cell(3, TREE_TOP + 2))],
             vec![test::move_to(cell(38, TREE_TOP))],
         ];
-        let (frames, _) = pick_in(&start, Some(&home), PickMode::Open, None, None, steps);
+        let (frames, _) = pick_in(&start, Some(&home), PickMode::Open, None, steps);
         let frames = &frames[2..];
         let color = |frame: &Frame, shown: &str, y: i32| {
             (frame.scene.shapes.iter())

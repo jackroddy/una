@@ -132,9 +132,6 @@ impl Picking {
             reveal: false,
             slide: Slide::default(),
         };
-        if let Some(pattern) = request.pattern {
-            picking.execute(&format!("ls {pattern}"), false);
-        }
         picking.line.insert(&one_line(request.line));
         picking
     }

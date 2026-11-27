@@ -8,11 +8,11 @@ use std::path::PathBuf;
 
 use una::{Length, PickFile, PickMode, Picked};
 
-const MODES: [(&str, &str, PickMode, Option<&str>); 4] = [
-    ("open", "Open a PDF…", PickMode::Open, Some("*.pdf")),
-    ("many", "Open many…", PickMode::OpenMany, None),
-    ("save", "Save as…", PickMode::Save, None),
-    ("folder", "Choose a folder…", PickMode::Folder, None),
+const MODES: [(&str, &str, PickMode); 4] = [
+    ("open", "Open…", PickMode::Open),
+    ("many", "Open many…", PickMode::OpenMany),
+    ("save", "Save as…", PickMode::Save),
+    ("folder", "Choose a folder…", PickMode::Folder),
 ];
 
 fn main() {
@@ -45,12 +45,11 @@ fn main() {
         let Some(index) = picking else {
             return;
         };
-        let (_, label, mode, pattern) = MODES[index];
+        let (_, label, mode) = MODES[index];
         let request = PickFile {
             title: label,
             mode,
             start: &start,
-            pattern,
             line: &line,
         };
         let id = ui.id("picker");
