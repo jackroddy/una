@@ -1,11 +1,9 @@
 use std::collections::HashMap;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::super::Id;
 use super::super::field::one_line;
 use super::super::route::Typed as Input;
-use super::Slide;
 use crate::app::Waker;
 use crate::folder::{Entry, Folder};
 use crate::input::{Key, KeyEvent};
@@ -53,19 +51,14 @@ pub(in crate::ui) struct Picking {
     memory: Memory,
     memory_path: Option<PathBuf>,
 
-    /// The tree shows its lists, over the shell.
-    pub tree_open: bool,
-
-    /// The tree node whose whole list shows, by the folders of the path
-    /// it stands for.
-    pub expanded: Option<Range<usize>>,
+    /// The path bar is open in slots, with their lists over the shell.
+    pub bar_open: bool,
 
     /// The entries scroll back to their first row in the next build.
     pub rewind: bool,
 
     /// The Tab candidate changed, and the entries scroll to show it.
     pub reveal: bool,
-    pub slide: Slide,
 }
 
 /// A line of the scrollback.
@@ -81,18 +74,14 @@ pub(in crate::ui) enum Said {
     Asked(String),
 }
 
-/// What a click in the tree or the entries does.
+/// What a click on the path bar, its lists or the entries does.
 #[derive(Clone, PartialEq, Debug)]
 pub(in crate::ui) enum Click {
     Cd(PathBuf),
     Choose(PathBuf),
 
-    /// Shows or hides the whole list of the tree node standing for
-    /// these folders of the path.
-    Expand(Range<usize>),
-
-    /// Opens the tree's lists, or closes them.
-    Tree,
+    /// Opens the path bar, or closes it.
+    Bar,
 }
 
 fn list_folder(waker: &Option<Waker>, path: &Path) -> Folder {
@@ -133,11 +122,9 @@ impl Picking {
             confirm: None,
             memory,
             memory_path,
-            tree_open: false,
-            expanded: None,
+            bar_open: false,
             rewind: false,
             reveal: false,
-            slide: Slide::default(),
         };
         picking.line.insert(&one_line(request.line));
         picking
@@ -168,7 +155,7 @@ impl Picking {
         }
     }
 
-    /// The folder the entries and the tree show: the one the word at the
+    /// The folder the entries and the path bar show: the one the word at the
     /// caret points into, or the current folder.
     pub fn view(&self) -> PathBuf {
         if let Some((_, folder)) = &self.complete {
@@ -202,8 +189,7 @@ impl Picking {
         }
         self.complete = None;
         self.recall = None;
-        self.tree_open = false;
-        self.expanded = None;
+        self.bar_open = false;
         let listings = &self.listings;
         let entries = |path: &Path| {
             (listings.get(path)).map_or_else(Vec::new, |folder| folder.entries().to_vec())
@@ -414,27 +400,13 @@ impl Picking {
         let command = match click {
             Click::Cd(path) => format!("cd {}", self.quoted(&path)),
             Click::Choose(path) => self.quoted(&path),
-            Click::Expand(range) => {
-                let open = self.expanded.as_ref() == Some(&range);
-                self.expanded = (!open).then_some(range);
-                return None;
-            }
-            Click::Tree => {
-                if self.tree_open {
-                    self.close_tree();
-                } else {
-                    self.tree_open = true;
-                }
+            Click::Bar => {
+                self.bar_open = !self.bar_open;
                 return None;
             }
         };
         self.line.clear();
         self.execute(&command, false)
-    }
-
-    fn close_tree(&mut self) {
-        self.tree_open = false;
-        self.expanded = None;
     }
 
     /// Keeps the last folder and the history for the next picker.

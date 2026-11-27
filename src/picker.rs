@@ -4,18 +4,16 @@ mod filter;
 mod glob;
 mod line;
 mod memory;
+mod path;
 mod shell;
-mod tree;
 
 pub(crate) use columns::{AGE, Columns, SIZE, age_text, size_text};
 pub(crate) use complete::{Complete, at, folder};
 pub(crate) use filter::{Ls, Typed, header, visible};
 pub(crate) use line::{Line, Mode};
 pub(crate) use memory::{Memory, Recall};
+pub(crate) use path::{ICON, NAME, SLOT, Slot, SlotKind, ancestors, collapsed, contents, slots};
 pub(crate) use shell::{Confirm, Outcome, escape, parse, prompt_name, reply, run, shown, split};
-pub(crate) use tree::{
-    ICON, ITEM, Item, ItemKind, LISTED, NODE, Node, NodeKind, ancestors, list, spread, tree,
-};
 
 use std::path::{Path, PathBuf};
 
