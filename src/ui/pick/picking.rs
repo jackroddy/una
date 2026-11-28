@@ -250,6 +250,16 @@ impl Picking {
         if key.key == Key::Enter && key.mods.shift {
             return None;
         }
+        if key.key == Key::Escape {
+            if self.confirm.is_some() {
+                return self.answer(false);
+            }
+            if self.bar_open {
+                self.bar_open = false;
+                return None;
+            }
+            return Some(Picked::Cancelled);
+        }
         if self.confirm.is_some() {
             return match key.key {
                 Key::Enter => self.answer(false),

@@ -1049,6 +1049,34 @@ mod tests {
     }
 
     #[test]
+    fn escape_cancels() {
+        let dir = fixture("pick-escape");
+        let steps = vec![typed("a.p"), press(Key::Escape)];
+        let (_, answers) = pick(&dir, PickMode::Open, None, steps);
+        assert_eq!(answers, [Picked::Cancelled]);
+    }
+
+    #[test]
+    fn escape_answers_no_to_a_question_and_a_second_escape_cancels() {
+        let dir = fixture("pick-escape-ask");
+        let steps = vec![typed("a.pdf"), press(Key::Enter), press(Key::Escape)];
+        let (frames, answers) = pick(&dir, PickMode::Save, None, steps);
+        let question = format!("overwrite {}? [y/N]", dir.join("a.pdf").display());
+        assert!(frames[2].shows(&question));
+        assert!(!frames[3].shows(&question));
+        assert!(answers.is_empty());
+
+        let steps = vec![
+            typed("a.pdf"),
+            press(Key::Enter),
+            press(Key::Escape),
+            press(Key::Escape),
+        ];
+        let (_, answers) = pick(&dir, PickMode::Save, None, steps);
+        assert_eq!(answers, [Picked::Cancelled]);
+    }
+
+    #[test]
     fn tab_fills_the_prefix_then_cycles_in_the_order_shown_lighting_the_candidate() {
         let dir = scratch_dir("pick-tab");
         for file in ["chapter10.pdf", "chapter2.pdf", "other.txt"] {
@@ -1783,6 +1811,20 @@ mod tests {
         ];
         let (_, answers) = pick_in(&start, Some(&home), PickMode::Open, None, steps);
         assert_eq!(answers, chosen(&[start.join("a.pdf")]));
+    }
+
+    #[test]
+    fn escape_folds_the_open_bar_and_a_second_escape_cancels() {
+        let (here, _) = here("pick-escape-bar");
+        let steps = vec![click_bar(), Vec::new(), press(Key::Escape), Vec::new()];
+        let (frames, answers) = pick(&here, PickMode::Open, None, steps);
+        assert!(frames[2].shows("x1"));
+        assert!(!frames[4].shows("x1"));
+        assert!(answers.is_empty());
+
+        let steps = vec![click_bar(), press(Key::Escape), press(Key::Escape)];
+        let (_, answers) = pick(&here, PickMode::Open, None, steps);
+        assert_eq!(answers, [Picked::Cancelled]);
     }
 
     #[test]
