@@ -6,7 +6,6 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1;
 
 use super::Window;
-use crate::surface;
 
 /// Buffers on the GPU, through `zwp_linux_dmabuf_v1` when the compositor
 /// offers it.
@@ -43,13 +42,8 @@ impl Dmabufs {
                 .collect();
             formats.sort_unstable();
             formats.dedup();
-            self.set_formats(formats);
+            self.formats = formats;
         }
-    }
-
-    fn set_formats(&mut self, formats: Vec<(u32, u64)>) {
-        surface::set_dmabuf_formats(formats.clone());
-        self.formats = formats;
     }
 }
 
@@ -79,7 +73,7 @@ impl DmabufHandler for Window {
         _: &ZwpLinuxDmabufFeedbackV1,
         feedback: DmabufFeedback,
     ) {
-        self.dmabufs.set_formats(feedback_formats(&feedback));
+        self.dmabufs.formats = feedback_formats(&feedback);
     }
 
     fn created(

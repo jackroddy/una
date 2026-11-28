@@ -140,7 +140,8 @@ impl Window {
             let pane = self.make_pane();
             self.surfaces.panes.insert(frame.number, pane);
         }
-        let attached = frame.presented.map(|presented| match presented {
+        let presented = (frame.presented).filter(|presented| self.accepts(presented));
+        let attached = presented.map(|presented| match presented {
             Presented::Shm(buffer) => self.wl_buffer(buffer),
             Presented::Dmabuf(dmabuf, released) => self.dmabuf_buffer(dmabuf, released),
         });
@@ -154,6 +155,27 @@ impl Window {
         }
         let placement = frame.placement.filter(|_| pane.buffer.is_some());
         pane.apply(placement);
+    }
+
+    /// Whether the compositor accepts `presented`'s format and modifier,
+    /// as it does for every shm buffer.
+    fn accepts(&self, presented: &Presented) -> bool {
+        let Presented::Dmabuf(dmabuf, _) = presented else {
+            return true;
+        };
+        let (format, modifier) = (dmabuf.format, dmabuf.modifier);
+        let accepted = self.dmabufs.formats.contains(&(format, modifier));
+
+        // a compositor at version 4 of zwp_linux_dmabuf_v1
+        // ends the connection on a pair it did not list, so
+        // una skips the buffer, and panics in a debug build
+        // to show the app its mistake
+        debug_assert!(
+            accepted,
+            "the compositor does not accept a dmabuf of format {format:#x} with \
+             modifier {modifier:#x}; App::dmabuf_formats lists those it accepts"
+        );
+        accepted
     }
 
     /// A subsurface just below the main surface that takes no input.

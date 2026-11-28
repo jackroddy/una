@@ -29,10 +29,6 @@ static DROPPED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 static NEXT_NUMBER: AtomicU64 = AtomicU64::new(1);
 
-/// The formats and modifiers the compositor accepts for a dmabuf, or
-/// `None` while it does not offer `zwp_linux_dmabuf_v1`.
-static DMABUF_FORMATS: Mutex<Option<Vec<(u32, u64)>>> = Mutex::new(None);
-
 /// The order of the bytes of one pixel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
@@ -177,13 +173,6 @@ pub struct Plane {
 /// Why `Surface::present_dmabuf` refused a buffer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DmabufError {
-    /// The compositor does not offer `zwp_linux_dmabuf_v1`.
-    Missing,
-
-    /// The compositor does not accept the buffer's format with its
-    /// modifier. `App::dmabuf_formats` lists what it accepts.
-    Unsupported,
-
     /// The buffer has no plane, or more than four.
     Planes,
 }
@@ -191,13 +180,6 @@ pub enum DmabufError {
 impl fmt::Display for DmabufError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            DmabufError::Missing => write!(f, "the compositor does not offer zwp_linux_dmabuf_v1"),
-            DmabufError::Unsupported => {
-                write!(
-                    f,
-                    "the compositor does not accept the dmabuf's format and modifier"
-                )
-            }
             DmabufError::Planes => write!(f, "a dmabuf has one to four planes"),
         }
     }
@@ -205,22 +187,11 @@ impl fmt::Display for DmabufError {
 
 impl std::error::Error for DmabufError {}
 
-/// Whether a compositor that accepts `formats`, or `None` for one without
-/// `zwp_linux_dmabuf_v1`, can show `dmabuf`.
-fn check(formats: Option<&[(u32, u64)]>, dmabuf: &Dmabuf) -> Result<(), DmabufError> {
-    let formats = formats.ok_or(DmabufError::Missing)?;
+fn check(dmabuf: &Dmabuf) -> Result<(), DmabufError> {
     if !(1..=4).contains(&dmabuf.planes.len()) {
         return Err(DmabufError::Planes);
     }
-    if !formats.contains(&(dmabuf.format, dmabuf.modifier)) {
-        return Err(DmabufError::Unsupported);
-    }
     Ok(())
-}
-
-/// Records the formats and modifiers the compositor accepts for a dmabuf.
-pub(crate) fn set_dmabuf_formats(formats: Vec<(u32, u64)>) {
-    *lock(&DMABUF_FORMATS) = Some(formats);
 }
 
 /// A buffer the app presented to a surface.
@@ -384,18 +355,25 @@ impl Surface {
     /// `Buffer` is. una passes no fence, so the app submits its drawing
     /// before it presents, and waits for it where the driver lacks
     /// implicit sync. una runs `released` once the compositor has released
-    /// the buffer and una no longer shows it.
+    /// the buffer and una no longer shows it. A buffer in a format and
+    /// modifier that `App::dmabuf_formats` does not list is skipped at the
+    /// next frame, and una runs its `released`.
     ///
     /// # Errors
     ///
-    /// When the compositor cannot take the buffer. una then drops
+    /// When the buffer has no plane or more than four. una then drops
     /// `released` without running it.
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, at the next frame, when `App::dmabuf_formats`
+    /// does not list the buffer's format and modifier.
     pub fn present_dmabuf(
         &mut self,
         dmabuf: Dmabuf,
         released: impl FnOnce() + Send + 'static,
     ) -> Result<(), DmabufError> {
-        check(lock(&DMABUF_FORMATS).as_deref(), &dmabuf)?;
+        check(&dmabuf)?;
         let released = Released::new(released);
         self.replace(Presented::Dmabuf(dmabuf, released));
         Ok(())
@@ -839,28 +817,10 @@ mod tests {
     }
 
     #[test]
-    fn a_dmabuf_is_taken_only_in_a_format_and_modifier_the_compositor_accepts() {
-        let formats = [(1, 0), (2, 7)];
-        assert_eq!(check(Some(&formats), &dmabuf(2, 7, 1)), Ok(()));
-        assert_eq!(
-            check(Some(&formats), &dmabuf(2, 0, 1)),
-            Err(DmabufError::Unsupported)
-        );
-        assert_eq!(check(None, &dmabuf(1, 0, 1)), Err(DmabufError::Missing));
-    }
-
-    #[test]
     fn a_dmabuf_without_a_plane_or_with_more_than_four_is_refused() {
-        let formats = [(1, 0)];
-        assert_eq!(
-            check(Some(&formats), &dmabuf(1, 0, 0)),
-            Err(DmabufError::Planes)
-        );
-        assert_eq!(check(Some(&formats), &dmabuf(1, 0, 4)), Ok(()));
-        assert_eq!(
-            check(Some(&formats), &dmabuf(1, 0, 5)),
-            Err(DmabufError::Planes)
-        );
+        assert_eq!(check(&dmabuf(1, 0, 0)), Err(DmabufError::Planes));
+        assert_eq!(check(&dmabuf(1, 0, 4)), Ok(()));
+        assert_eq!(check(&dmabuf(1, 0, 5)), Err(DmabufError::Planes));
     }
 
     #[test]
