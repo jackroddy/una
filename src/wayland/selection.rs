@@ -157,7 +157,7 @@ impl Window {
                 if window.selections.reads[which] == read {
                     let text = String::from_utf8_lossy(&bytes).into_owned();
                     window.selections.texts[which] = Some(text);
-                    window.wanted = true;
+                    window.request_frame();
                 }
                 PostAction::Remove
             });

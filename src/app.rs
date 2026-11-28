@@ -11,7 +11,7 @@ use crate::scene::{Scene, Shape};
 use crate::text::{Font, Fonts};
 use crate::theme::{Settings, Theme};
 use crate::ui::{FrameInput, Metrics, Ui};
-use crate::wayland::Window;
+use crate::wayland::{Due, Window};
 
 /// How often the theme and settings files are checked for a change.
 const REFRESH_MS: u64 = 1000;
@@ -117,7 +117,10 @@ impl App {
         let mut next_refresh = REFRESH_MS;
         loop {
             let now = self.now_ms();
-            let next = wake_at.map_or(next_refresh, |at| at.min(next_refresh));
+            let next = [wake_at, self.window.build_deadline()]
+                .into_iter()
+                .flatten()
+                .fold(next_refresh, u64::min);
             let timeout = Duration::from_millis(next.saturating_sub(now));
             if let Err(error) = self.event_loop.dispatch(Some(timeout), &mut self.window) {
                 panic!("una lost the Wayland connection: {error}");
@@ -131,16 +134,27 @@ impl App {
                 wake_at = None;
                 self.window.request_frame();
             }
-            if !self.window.frame_due() {
+            let Some(due) = self.window.frame_due(now) else {
                 continue;
-            }
+            };
 
-            let (width, height) =
-                (self.window.begin_frame()).unwrap_or_else(|error| panic!("{error}"));
+            // a frame built while a callback is out runs the app and
+            // applies its requests, and leaves the images, the panes'
+            // buffers and the surface to the painted frame after it
+            let (width, height) = match due {
+                Due::Paint => self.window.begin_frame(now),
+                Due::Build => {
+                    self.window.built_unpainted();
+                    Ok(self.window.buffer_size())
+                }
+            }
+            .unwrap_or_else(|error| panic!("{error}"));
             let size = Size { width, height };
-            let painter = painter.get_or_insert_with(|| Painter::new(self.window.take_gl()));
-            if self.fonts_scale != Some(self.window.scale()) {
-                self.reload_fonts(painter);
+            if due == Due::Paint {
+                let painter = painter.get_or_insert_with(|| Painter::new(self.window.take_gl()));
+                if self.fonts_scale != Some(self.window.scale()) {
+                    self.reload_fonts(painter);
+                }
             }
             let input = FrameInput {
                 window: size,
@@ -152,17 +166,6 @@ impl App {
                 primary: self.window.primary(),
             };
             let scene = self.ui.frame(input, &mut frame);
-            for load in self.ui.images().take_loaded() {
-                painter.upload_image(load.id, load.width, load.height, &load.pixels);
-            }
-            painter.paint(&scene, size, &mut self.fonts);
-
-            // after the paint, as an image whose last handle dropped
-            // during the build can still be in this frame's scene
-            for image in self.ui.images().take_dropped() {
-                painter.drop_image(image);
-            }
-
             let requests = self.ui.take_requests();
             if let Some(title) = &requests.title {
                 self.window.set_title(title);
@@ -178,18 +181,35 @@ impl App {
             }
             self.window.set_text_input(requests.text_input);
             if requests.again {
-                self.window.request_frame();
+                self.window.request_paint();
             }
             if let Some(at) = requests.wake_at {
                 wake_at = Some(wake_at.map_or(at, |earlier| earlier.min(at)));
             }
-            self.window.set_opaque_region(holes(&scene));
-            self.window.show_surfaces(self.ui.take_surfaces());
-            (self.window.finish_frame()).unwrap_or_else(|error| panic!("{error}"));
+            if let Some(painter) = painter.as_mut().filter(|_| due == Due::Paint) {
+                self.paint(painter, &scene, size);
+            }
             if requests.close {
                 return;
             }
         }
+    }
+
+    /// Paints `scene` and commits it with the panes' buffers.
+    fn paint(&mut self, painter: &mut Painter, scene: &Scene, size: Size) {
+        for load in self.ui.images().take_loaded() {
+            painter.upload_image(load.id, load.width, load.height, &load.pixels);
+        }
+        painter.paint(scene, size, &mut self.fonts);
+
+        // after the paint, as an image whose last handle dropped
+        // during the build can still be in this frame's scene
+        for image in self.ui.images().take_dropped() {
+            painter.drop_image(image);
+        }
+        self.window.set_opaque_region(holes(scene));
+        self.window.show_surfaces(self.ui.take_surfaces());
+        (self.window.finish_frame()).unwrap_or_else(|error| panic!("{error}"));
     }
 
     fn now_ms(&self) -> u64 {
@@ -201,14 +221,14 @@ impl App {
     fn refresh(&mut self) {
         if self.theme.refresh() {
             self.ui.set_palette(self.theme.palette.clone());
-            self.window.request_frame();
+            self.window.request_paint();
         }
         if self.settings.refresh() {
             self.ui
                 .set_settings_pane_modifier(self.settings.pane_modifier);
             self.ui.set_chords(self.settings.keys.clone());
             self.fonts_scale = None;
-            self.window.request_frame();
+            self.window.request_paint();
         }
     }
 

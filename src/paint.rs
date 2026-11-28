@@ -1023,10 +1023,11 @@ mod tests {
         while start.elapsed() < std::time::Duration::from_secs(10) {
             let wait = std::time::Duration::from_millis(100);
             event_loop.dispatch(Some(wait), &mut window).unwrap();
-            if !window.frame_due() {
+            let now_ms = start.elapsed().as_millis() as u64;
+            if window.frame_due(now_ms) != Some(crate::wayland::Due::Paint) {
                 continue;
             }
-            let (width, height) = window.begin_frame().unwrap();
+            let (width, height) = window.begin_frame(now_ms).unwrap();
             let (painter, checkerboard) = painter.get_or_insert_with(|| {
                 let mut painter = Painter::new(window.take_gl());
                 let pixels: Vec<u8> = (0..32 * 32)

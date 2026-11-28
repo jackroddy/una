@@ -87,13 +87,7 @@ pub(crate) struct Window {
 
     /// The scale in 120ths.
     scale: u32,
-    configured: bool,
-
-    /// Whether something asked for a frame since the last one ran.
-    wanted: bool,
-
-    /// Whether the last frame's callback is still out.
-    waiting: bool,
+    pacing: Pacing,
 
     /// The events not yet taken by a frame.
     events: Vec<Event>,
@@ -173,9 +167,7 @@ impl Window {
             fractional_scale,
             size: FIRST_SIZE,
             scale: ONE,
-            configured: false,
-            wanted: false,
-            waiting: false,
+            pacing: Pacing::default(),
             events: Vec::new(),
             keyboard: None,
             keymap: None,
@@ -194,31 +186,55 @@ impl Window {
         self.window.set_title(title);
     }
 
+    /// Asks for a frame to be built as soon as it may be, painted or
+    /// not.
     pub(crate) fn request_frame(&mut self) {
-        self.wanted = true;
+        self.pacing.wanted = true;
     }
 
-    /// Whether a frame should run now: one was asked for, and the
-    /// compositor has answered the last one's callback.
-    pub(crate) fn frame_due(&self) -> bool {
-        self.configured && self.wanted && !self.waiting
+    /// Asks for a frame to be built and painted once the compositor
+    /// answers the last frame's callback.
+    pub(crate) fn request_paint(&mut self) {
+        self.pacing.repaint = true;
+    }
+
+    /// What frame should run at `now_ms`, if any.
+    pub(crate) fn frame_due(&self, now_ms: u64) -> Option<Due> {
+        self.pacing.due(now_ms)
+    }
+
+    /// When a wanted frame is built without its paint, if one is wanted
+    /// while a callback is out.
+    pub(crate) fn build_deadline(&self) -> Option<u64> {
+        self.pacing.build_deadline()
+    }
+
+    /// The buffer's size in pixels.
+    pub(crate) fn buffer_size(&self) -> (i32, i32) {
+        let (width, height) = self.size;
+        (
+            physical(width, self.scale) as i32,
+            physical(height, self.scale) as i32,
+        )
     }
 
     /// Makes the window's buffer current at its size, and asks for the
     /// next frame callback. Returns the buffer's size in pixels.
-    pub(crate) fn begin_frame(&mut self) -> Result<(i32, i32), Error> {
+    pub(crate) fn begin_frame(&mut self, now_ms: u64) -> Result<(i32, i32), Error> {
         let (width, height) = self.size;
         self.viewport.set_destination(width as i32, height as i32);
-        let buffer = (
-            physical(width, self.scale) as i32,
-            physical(height, self.scale) as i32,
-        );
+        let buffer = self.buffer_size();
         let surface = self.window.wl_surface();
         surface.frame(&self.queue, FrameCallbackData(surface.clone()));
         self.gl.make_current(surface, buffer)?;
-        self.wanted = false;
-        self.waiting = true;
+        self.pacing.painted(now_ms);
         Ok(buffer)
+    }
+
+    /// Records a frame built and not painted, so one is painted once the
+    /// callback arrives.
+    pub(crate) fn built_unpainted(&mut self) {
+        self.pacing.built();
     }
 
     /// The scale in 120ths.
@@ -274,7 +290,7 @@ impl Window {
 
     fn push(&mut self, event: Event) {
         self.events.push(event);
-        self.wanted = true;
+        self.request_frame();
     }
 
     fn push_key(&mut self, event: keyboard::KeyEvent, pressed: bool, repeat: bool) {
@@ -320,8 +336,75 @@ impl Window {
     fn set_scale(&mut self, scale: u32) {
         if scale != self.scale {
             self.scale = scale;
-            self.wanted = true;
+            self.request_frame();
         }
+    }
+}
+
+/// How long a frame callback may stay out before a wanted frame is built
+/// without waiting for it.
+//
+// a compositor sends no callback for a window it hides, so past this the
+// window counts as hidden. while it shows, callbacks come within a frame
+// or two, and input that arrives between them waits for the next one, so
+// a mouse that reports at 1000 Hz still builds one frame per callback
+const HIDDEN_MS: u64 = 100;
+
+/// What the loop does with a frame that is due.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Due {
+    /// Build the frame, paint it and commit it.
+    Paint,
+
+    /// Build the frame and apply its requests, and paint nothing.
+    Build,
+}
+
+/// When the window builds frames and when it paints them.
+#[derive(Default)]
+struct Pacing {
+    configured: bool,
+
+    /// Whether something asked for a frame since the last build.
+    wanted: bool,
+
+    /// Whether a frame is to be painted once the last callback arrives.
+    repaint: bool,
+
+    /// Whether the last painted frame's callback is still out.
+    waiting: bool,
+
+    /// When the last painted frame began.
+    painted_ms: u64,
+}
+
+impl Pacing {
+    fn due(&self, now_ms: u64) -> Option<Due> {
+        if !self.configured {
+            None
+        } else if !self.waiting {
+            (self.wanted || self.repaint).then_some(Due::Paint)
+        } else {
+            self.build_deadline()
+                .filter(|&at| now_ms >= at)
+                .map(|_| Due::Build)
+        }
+    }
+
+    fn build_deadline(&self) -> Option<u64> {
+        (self.configured && self.wanted && self.waiting).then_some(self.painted_ms + HIDDEN_MS)
+    }
+
+    fn painted(&mut self, now_ms: u64) {
+        self.wanted = false;
+        self.repaint = false;
+        self.waiting = true;
+        self.painted_ms = now_ms;
+    }
+
+    fn built(&mut self) {
+        self.wanted = false;
+        self.repaint = true;
     }
 }
 
@@ -624,7 +707,7 @@ impl CompositorHandler for Window {
     }
 
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {
-        self.waiting = false;
+        self.pacing.waiting = false;
     }
 
     fn surface_enter(
@@ -662,8 +745,8 @@ impl WindowHandler for Window {
         if let (Some(width), Some(height)) = configure.new_size {
             self.size = (width.get(), height.get());
         }
-        self.configured = true;
-        self.wanted = true;
+        self.pacing.configured = true;
+        self.request_frame();
     }
 }
 
@@ -951,6 +1034,66 @@ impl Dispatch2<WpFractionalScaleV1, Window> for FractionalScale {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shown() -> Pacing {
+        let mut pacing = Pacing {
+            configured: true,
+            wanted: true,
+            ..Pacing::default()
+        };
+        pacing.painted(1000);
+        pacing
+    }
+
+    #[test]
+    fn a_wanted_frame_is_painted_when_no_callback_is_out() {
+        let mut pacing = shown();
+        pacing.waiting = false;
+        assert_eq!(pacing.due(1000), None);
+        pacing.wanted = true;
+        assert_eq!(pacing.due(1000), Some(Due::Paint));
+    }
+
+    #[test]
+    fn no_frame_runs_before_the_first_configure() {
+        let pacing = Pacing {
+            wanted: true,
+            ..Pacing::default()
+        };
+        assert_eq!(pacing.due(5000), None);
+    }
+
+    #[test]
+    fn a_wanted_frame_waits_for_a_late_callback_and_is_then_built_unpainted() {
+        let mut pacing = shown();
+        pacing.wanted = true;
+        assert_eq!(pacing.due(1000 + HIDDEN_MS - 1), None);
+        assert_eq!(pacing.build_deadline(), Some(1000 + HIDDEN_MS));
+        assert_eq!(pacing.due(1000 + HIDDEN_MS), Some(Due::Build));
+    }
+
+    #[test]
+    fn a_frame_built_unpainted_is_built_again_and_painted_when_the_callback_arrives() {
+        let mut pacing = shown();
+        pacing.wanted = true;
+        pacing.built();
+        assert_eq!(pacing.due(9000), None);
+        pacing.waiting = false;
+        assert_eq!(pacing.due(9000), Some(Due::Paint));
+    }
+
+    #[test]
+    fn a_hidden_window_builds_only_when_something_asks_for_a_frame() {
+        let mut pacing = shown();
+        pacing.repaint = true;
+        assert_eq!(pacing.due(9000), None);
+        assert_eq!(pacing.build_deadline(), None);
+        pacing.wanted = true;
+        assert_eq!(pacing.due(9000), Some(Due::Build));
+        pacing.built();
+        assert_eq!(pacing.due(9000), None);
+        assert_eq!(pacing.build_deadline(), None);
+    }
 
     #[test]
     fn a_buffer_is_the_logical_size_times_the_scale_rounded_half_up() {
