@@ -91,6 +91,21 @@ which is then merged into `main`. Release tags are annotated and named
 change that breaks una's public API moves the minor. Anything else moves
 the patch.
 
+## running
+
+**Windows during development.** Claude never opens a window on Jack's
+monitors. When Jack has to look at something or press keys, Claude builds
+it, asks him to run it, and waits for his report. For its own checks,
+Claude runs an example with `scripts/devscreen run EXAMPLE ARGS...`. The
+script builds the example and creates the headless Hyprland output
+`headless-dev` if it is missing. It then starts the example with the
+window class `una-dev`. Jack's Hyprland config has a rule that puts windows
+of that class on `headless-dev`, off the real monitors and without focus.
+`scripts/devscreen shot FILE` captures that output. `scripts/devscreen off`
+removes it, and Claude first stops every example it started there. A plain `cargo run --example` opens on Jack's screen, so Claude
+never uses it. Claude never asks Jack for a screenshot. When Claude needs
+to know how something looks, Claude asks him to describe it.
+
 ## checks
 
 ```console

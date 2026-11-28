@@ -1,0 +1,49 @@
+#!/bin/sh
+# Create or remove the headless Hyprland output that una's examples open on
+# during development. The monitor, workspace and window rules for it live in
+# ~/.config/hypr; this only makes the output exist.
+#
+#   scripts/devscreen                     create headless-dev if it is missing
+#   scripts/devscreen off                 remove it
+#   scripts/devscreen shot FILE           screenshot it to FILE
+#   scripts/devscreen run EXAMPLE ARGS... build an example and run it there,
+#                                         with the app id una-dev that the
+#                                         rules match
+
+set -eu
+
+name=headless-dev
+
+# a shell inside decade has WAYLAND_DISPLAY set to decade's own server
+socket() {
+    hyprctl -j instances | grep -o '"wl_socket": "[^"]*"' | head -n 1 | cut -d '"' -f 4
+}
+
+exists() {
+    hyprctl -j monitors | grep -q "\"name\": \"$name\""
+}
+
+case ${1:-on} in
+on)
+    exists || hyprctl output create headless "$name"
+    ;;
+off)
+    if exists; then hyprctl output remove "$name"; fi
+    ;;
+shot)
+    WAYLAND_DISPLAY=$(socket) grim -o "$name" "$2"
+    ;;
+run)
+    shift
+    example=$1
+    shift
+    cd "$(dirname "$(readlink -f "$0")")/.."
+    cargo build --example "$example"
+    exists || hyprctl output create headless "$name"
+    WAYLAND_DISPLAY=$(socket) UNA_APP_ID=una-dev exec "target/debug/examples/$example" "$@"
+    ;;
+*)
+    echo "usage: scripts/devscreen [on|off|shot FILE|run EXAMPLE ARGS...]" >&2
+    exit 2
+    ;;
+esac

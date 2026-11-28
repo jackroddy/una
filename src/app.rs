@@ -65,10 +65,12 @@ pub struct App {
 
 impl App {
     /// Connects to the compositor, opens one window, and loads the
-    /// settings, the theme and the fonts.
+    /// settings, the theme and the fonts. `UNA_APP_ID`, when set, replaces
+    /// `app_id`.
     pub fn new(app_id: &str) -> Result<App, Error> {
         let event_loop = EventLoop::try_new().map_err(|error| Error::Connect(error.to_string()))?;
-        let window = Window::open(app_id, &event_loop)?;
+        let app_id = std::env::var("UNA_APP_ID").unwrap_or_else(|_| app_id.to_string());
+        let window = Window::open(&app_id, &event_loop)?;
         let (ping, source) = make_ping().map_err(|error| Error::Connect(error.to_string()))?;
         (event_loop.handle())
             .insert_source(source, |_, _, window: &mut Window| window.request_frame())
