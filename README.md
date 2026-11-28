@@ -26,8 +26,8 @@ una's widgets include:
 una runs on Wayland only. The compositor has to offer `wl_compositor` at
 version 4 or later, `xdg_wm_base`, `wl_shm`, `wl_subcompositor` and
 `wp_viewporter`. una also uses `wp_fractional_scale_v1`, `xdg-decoration`,
-`wp_cursor_shape`, `text-input-v3` and `zwp_pointer_gestures_v1` when the
-compositor offers them.
+`wp_cursor_shape`, `text-input-v3`, `zwp_pointer_gestures_v1` and
+`zwp_linux_dmabuf_v1` when the compositor offers them.
 
 You'll also need EGL with OpenGL ES 3, libxkbcommon, and a monospace font.
 The default font is JetBrainsMono Nerd Font. When a font lacks a character,

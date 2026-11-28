@@ -179,7 +179,7 @@ impl Window {
     }
 
     /// Marks a pane's buffer as released, and reuses a replaced one.
-    fn release(&mut self, wl_buffer: &WlBuffer) {
+    pub(super) fn release(&mut self, wl_buffer: &WlBuffer) {
         for pane in self.surfaces.panes.values_mut() {
             if let Some(buffer) = &mut pane.buffer
                 && &buffer.wl_buffer == wl_buffer

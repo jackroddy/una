@@ -117,6 +117,13 @@ impl App {
         }
     }
 
+    /// The formats and modifiers the compositor accepts for a dmabuf, as
+    /// DRM format codes and modifiers. Empty when the compositor does not
+    /// offer `zwp_linux_dmabuf_v1`.
+    pub fn dmabuf_formats(&self) -> &[(u32, u64)] {
+        self.window.dmabuf_formats()
+    }
+
     /// Asks for a frame from any thread.
     pub fn waker(&self) -> Waker {
         Waker(self.ping.clone())

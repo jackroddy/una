@@ -41,12 +41,14 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use xkbcommon::xkb;
 
+mod dmabuf;
 mod pinch;
 mod selection;
 mod shortcuts;
 mod surfaces;
 mod text_input;
 
+use dmabuf::Dmabufs;
 use pinch::Pinches;
 use selection::Selections;
 pub(crate) use selection::{CLIPBOARD, PRIMARY};
@@ -119,6 +121,7 @@ pub(crate) struct Window {
     text_input: TextInput,
     shortcuts: Shortcuts,
     surfaces: Surfaces,
+    dmabufs: Dmabufs,
 }
 
 impl Window {
@@ -128,12 +131,9 @@ impl Window {
     ) -> Result<Window, Error> {
         let connection =
             Connection::connect_to_env().map_err(|error| Error::Connect(error.to_string()))?;
-        let (globals, event_queue) =
+        let (globals, mut event_queue) =
             registry_queue_init(&connection).map_err(|error| Error::Connect(error.to_string()))?;
         let queue = event_queue.handle();
-        WaylandSource::new(connection.clone(), event_queue)
-            .insert(event_loop.handle())
-            .map_err(|error| Error::Connect(error.error.to_string()))?;
 
         let compositor =
             CompositorState::bind(&globals, &queue).map_err(|_| Error::Missing("wl_compositor"))?;
@@ -164,7 +164,8 @@ impl Window {
         let shortcuts = Shortcuts::bind(&globals, &queue);
         let gl = Gl::new(&connection)?;
         let surfaces = Surfaces::new(subcompositor, viewporter);
-        Ok(Window {
+        let dmabufs = Dmabufs::bind(&globals, &queue);
+        let mut window = Window {
             gl,
             connection,
             registry: RegistryState::new(&globals),
@@ -194,7 +195,25 @@ impl Window {
             text_input,
             shortcuts,
             surfaces,
-        })
+            dmabufs,
+        };
+
+        // a round trip, so the dmabuf formats are known before the
+        // app's first frame
+        if window.dmabufs.offered() {
+            (event_queue.roundtrip(&mut window))
+                .map_err(|error| Error::Connect(error.to_string()))?;
+            window.dmabufs.take_modifiers();
+        }
+        WaylandSource::new(window.connection.clone(), event_queue)
+            .insert(event_loop.handle())
+            .map_err(|error| Error::Connect(error.error.to_string()))?;
+        Ok(window)
+    }
+
+    /// The formats and modifiers the compositor accepts for a dmabuf.
+    pub(crate) fn dmabuf_formats(&self) -> &[(u32, u64)] {
+        &self.dmabufs.formats
     }
 
     pub(crate) fn set_title(&self, title: &str) {
