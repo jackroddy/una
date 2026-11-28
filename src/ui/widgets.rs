@@ -1,9 +1,11 @@
 use std::mem;
 
-use super::{Flow, Id, Length, Look, Signal, Spec, Ui, hash};
-use crate::grid::{Point, Size, scaled};
+use super::scroll::RowsState;
+use super::{Flow, Id, Length, Look, Signal, Span, Spec, Ui, hash};
+use crate::grid::{Size, scaled};
 use crate::image::Image;
 use crate::input::Key;
+use crate::panes::Axis;
 use crate::scene::Face;
 use crate::theme::Palette;
 
@@ -172,19 +174,21 @@ pub struct ListSignal {
     pub activated: Option<usize>,
 }
 
+/// A bar's span over `count` rows with `whole` of them in view, from `first`.
+fn rows_span(count: usize, first: usize, whole: usize) -> Span {
+    Span {
+        content: count as f64,
+        start: first as f64,
+        view: whole as f64,
+    }
+}
+
 /// `signal` with Enter or Space on the focused box counted as a click.
 pub(super) fn click_or_key(signal: Signal) -> Signal {
     Signal {
         clicked: signal.clicked || signal.activated,
         ..signal
     }
-}
-
-/// The length of a scroll bar's thumb over `room` pixels of rows, at
-/// least `least` pixels.
-fn thumb_length(room: i32, count: usize, whole: usize, least: i32) -> i32 {
-    let share = room as i64 * whole as i64 / count.max(1) as i64;
-    (share as i32).max(least).min(room)
 }
 
 impl Ui {
@@ -423,13 +427,21 @@ impl Ui {
         let disabled = self.disabled;
         let row_height = style.px(self, style.row).max(1);
         let rows_id = Id(super::hash(id.0, "##rows").max(1));
-        let thumb_id = Id(super::hash(id.0, "##thumb").max(1));
+        let bar_id = if disabled {
+            Id::NONE
+        } else {
+            Id(super::hash(id.0, "##bar").max(1))
+        };
         let room = rows as i32 * row_height;
         let whole = rows as usize;
         let mut activated = None;
         if !disabled {
             activated = self.list_keys(id, rows_id, count, whole.max(1), selected);
-            self.drag_thumb(thumb_id, rows_id, room, count, whole);
+            let first = self.state::<RowsState>(rows_id).first;
+            let span = rows_span(count, first, whole);
+            if let Some(first) = self.drag_bar(bar_id, Axis::Vertical, span) {
+                self.scroll_rows_to(rows_id, first.round() as usize);
+            }
         }
         let line = self.line();
         let outer = Spec {
@@ -482,9 +494,9 @@ impl Ui {
                     activated = Some(index);
                 }
             });
-            if count as i64 * row_height as i64 > room as i64 {
-                let id = if disabled { Id::NONE } else { thumb_id };
-                ui.scroll_bar(id, room, count, whole, rows.visible.start);
+            let span = rows_span(count, rows.visible.start, whole);
+            if span.overflows() {
+                ui.scroll_bar(bar_id, Axis::Vertical, span, room);
             }
         });
         ListSignal { signal, activated }
@@ -525,68 +537,6 @@ impl Ui {
             self.scroll_to(rows_id, *selected);
         }
         activated
-    }
-
-    /// Scrolls the rows under a held thumb so the thumb follows the pointer.
-    fn drag_thumb(&mut self, thumb_id: Id, rows_id: Id, room: i32, count: usize, whole: usize) {
-        /// Where the pointer took hold of the thumb, from its top.
-        #[derive(Clone, Copy, Default)]
-        struct Grab(f64);
-
-        let thumb = self.signal(thumb_id);
-        let (Some(at), Some(rows)) = (thumb.at, self.rect(rows_id)) else {
-            return;
-        };
-        if thumb.pressed {
-            self.set_state(thumb_id, Grab(at.1));
-        }
-        if !thumb.held {
-            return;
-        }
-        let grab = self.state::<Grab>(thumb_id).0;
-        let least = self.metrics.cell(self.style.face).height;
-        let track = room - thumb_length(room, count, whole, least);
-        let spare = count.saturating_sub(whole);
-        if track <= 0 || spare == 0 {
-            return;
-        }
-        let top = (thumb.rect.y - rows.y) as f64 + at.1 - grab;
-        let first = (top * spare as f64 / track as f64).round().max(0.0) as usize;
-        self.scroll_rows_to(rows_id, first);
-    }
-
-    /// A bar one cell wide whose thumb shows which of `count` rows are in
-    /// view, from `first`.
-    fn scroll_bar(&mut self, thumb_id: Id, room: i32, count: usize, whole: usize, first: usize) {
-        let style = self.style;
-        let least = self.metrics.cell(style.face).height;
-        let length = thumb_length(room, count, whole, least);
-        let spare = count.saturating_sub(whole).max(1);
-        let top = (room - length) as i64 * first.min(spare) as i64 / spare as i64;
-        let bar = Spec {
-            width: Length::Cells(1),
-            height: Length::Fill(1),
-            face: style.face,
-            ..Spec::default()
-        };
-        let thumb = Spec {
-            id: thumb_id,
-            width: Length::Fill(1),
-            height: Length::Px(length),
-            float: Some(Point {
-                x: 0,
-                y: top as i32,
-            }),
-            radius: style.px(self, style.row_radius),
-            look: style.selected,
-            hovered: Some(style.hovered),
-            pressed: Some(style.pressed),
-            click: thumb_id != Id::NONE,
-            ..Spec::default()
-        };
-        self.group(bar, |ui| {
-            ui.leaf(thumb);
-        });
     }
 
     /// Builds `children` with widgets that take no input and show the
@@ -1017,7 +967,8 @@ mod tests {
     /// Where the thumb of the list `list` builds was in the last frame.
     fn thumb(ui: &Ui) -> Option<Rect> {
         let list = ui.id("list");
-        ui.rect(Id(hash(list.0, "##thumb").max(1)))
+        let bar = Id(hash(list.0, "##bar").max(1));
+        ui.rect(Id(hash(bar.0, "##thumb").max(1)))
     }
 
     #[test]

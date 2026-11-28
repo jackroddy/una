@@ -257,7 +257,7 @@ impl Drop for Surface {
     }
 }
 
-/// What `Ui::surface` built.
+/// What `Ui::surface` or `Ui::scrolled_surface` built.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct SurfaceSignal {
     pub signal: Signal,
@@ -267,6 +267,10 @@ pub struct SurfaceSignal {
 
     /// The size differs from the last frame's.
     pub resized: bool,
+
+    /// Where the user dragged a scroll bar of `Ui::scrolled_surface` to
+    /// start the view, across and down, in the units of its `Span`.
+    pub scrolled_to: (Option<f64>, Option<f64>),
 }
 
 /// Where a pane's surface goes in one frame.

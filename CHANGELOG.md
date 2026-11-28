@@ -76,9 +76,11 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Ui::draw`, which runs a closure when a box is drawn, with the box's rectangle in pixels. The shapes it pushes onto the `Scene` are clipped to the box.
 - `Shape::Line`, a stroke between two pixels with square ends, and `Shape::Gradient`, a rectangle shaded between the colours at its four corners.
 - `examples/timebar.rs`, a time bar drawn with `Ui::draw`, with a playhead that follows the pointer by the pixel.
+- `Ui::scrolled_surface`, an app-drawn pane with a scroll bar along its bottom edge and one along its right edge. The app gives each axis a `Span`: the length of its content, where the view starts and the length of the view, in any one unit. A bar shows while its content is longer than its view, and takes one cell of the pane. Dragging a bar's thumb puts the new start in `SurfaceSignal::scrolled_to`. The bars look like the list's.
 
 ### Changed
 
+- `Ui::scroll` shows the list's scroll bar down its right edge while its content is taller than the box. The bar takes one cell, and dragging its thumb scrolls the content.
 - A pane damages its buffer in buffer coordinates, so a view that moves within a buffer larger than the pane shows the new pixels, not stale ones. una needs `wl_compositor` version 4 for it and stops at start without it.
 - A chord names the plus key as `plus`, as in `ctrl+plus`, and `Chord` writes it that way. The key reaches una unshifted, so Shift with `=` on a US layout matches `shift+=` and `plus` matches only the keypad's plus.
 - The menu's `Entry` is now `MenuEntry`, and `Entry` names a folder's entry.

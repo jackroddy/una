@@ -12,6 +12,7 @@ use crate::input::{Chord, Cursor, Event, KeyEvent, Modifier, Mods};
 use crate::scene::{Face, ImageId, Scene};
 use crate::theme::{Palette, Rgba, mix};
 
+mod bar;
 mod chrome;
 mod command;
 mod draw;
@@ -26,6 +27,7 @@ mod surface;
 pub(crate) mod test;
 mod widgets;
 
+pub use bar::Span;
 pub use chrome::{PanePart, PanesSignal};
 use command::{Command, CommandPalette};
 pub use field::FieldSignal;

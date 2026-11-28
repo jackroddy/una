@@ -1,5 +1,6 @@
-use super::{Flow, Id, Length, RowsSignal, Signal, Spec, Ui};
+use super::{Flow, Id, Length, RowsSignal, Signal, Span, Spec, Ui};
 use crate::grid::Point;
+use crate::panes::Axis;
 
 /// How many cells, or rows, one notch of the wheel moves.
 const NOTCH: f64 = 3.0;
@@ -10,9 +11,9 @@ struct Offset(i32);
 
 /// Where a `rows` box is scrolled to.
 #[derive(Clone, Copy, Default)]
-struct RowsState {
+pub(super) struct RowsState {
     /// The row at the top.
-    first: usize,
+    pub first: usize,
 
     /// Wheel travel short of a whole row, kept for the next notch.
     carry: f64,
@@ -31,20 +32,33 @@ impl Ui {
         height.max(0)
     }
 
-    /// A clipping box whose content scrolls. It keeps its offset under its id.
+    /// A clipping box whose content scrolls. It keeps its offset under its
+    /// id, and shows a scroll bar down its right edge while the content is
+    /// taller than the box.
     pub fn scroll(&mut self, spec: Spec, children: impl FnOnce(&mut Ui)) -> Signal {
         let id = spec.id;
         let signal = self.signal(id);
-        let content_id = if id == Id::NONE {
-            Id::NONE
+        let (content_id, bar_id) = if id == Id::NONE {
+            (Id::NONE, Id::NONE)
         } else {
-            Id(super::hash(id.0, "##content").max(1))
+            (
+                Id(super::hash(id.0, "##content").max(1)),
+                Id(super::hash(id.0, "##bar").max(1)),
+            )
         };
         let cell = self.metrics.cell(spec.face).height as f64;
-        let moved = self.state::<Offset>(id).0 as f64 + signal.scrolled.1 * NOTCH * cell;
         let room = self.inner_height(id, spec.pad);
         let content = self.rect(content_id).map_or(0, |rect| rect.height);
-        let offset = (moved.round() as i32).clamp(0, (content - room).max(0));
+        let mut span = Span {
+            content: content as f64,
+            start: self.state::<Offset>(id).0 as f64 + signal.scrolled.1 * NOTCH * cell,
+            view: room as f64,
+        };
+        if let Some(start) = self.drag_bar(bar_id, Axis::Vertical, span) {
+            span.start = start;
+        }
+        let offset = (span.start.round() as i32).clamp(0, (content - room).max(0));
+        span.start = offset as f64;
         self.set_state(id, Offset(offset));
         let content = Spec {
             id: content_id,
@@ -57,13 +71,28 @@ impl Ui {
             }),
             ..Spec::default()
         };
+        let view = Spec {
+            width: Length::Fill(1),
+            height: Length::Fill(1),
+            pad: spec.pad,
+            clip: true,
+            ..Spec::default()
+        };
         let outer = Spec {
+            flow: Flow::Row,
+            pad: [0; 4],
             clip: true,
             scroll: true,
             ..spec
         };
+        let bar_room = self.rect(id).map_or(0, |rect| rect.height);
         self.group(outer, |ui| {
-            ui.group(content, children);
+            ui.group(view, |ui| {
+                ui.group(content, children);
+            });
+            if bar_id != Id::NONE && span.overflows() {
+                ui.scroll_bar(bar_id, Axis::Vertical, span, bar_room);
+            }
         })
     }
 
@@ -161,7 +190,7 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test::frames;
+    use super::super::test::{frames, move_to, press};
     use super::super::*;
 
     const WINDOW: Size = Size {
@@ -292,5 +321,51 @@ mod tests {
         });
         let tops: Vec<i32> = frames.iter().map(|frame| frame.rect_of("a").y).collect();
         assert_eq!(tops, [0, 0, -60, -60, -30]);
+    }
+
+    fn letters(ui: &mut Ui, count: usize) {
+        let spec = Spec {
+            id: ui.id("scroll"),
+            width: Length::Px(200),
+            height: Length::Px(100),
+            ..Spec::default()
+        };
+        ui.scroll(spec, |ui| {
+            for label in ["a", "b", "c", "d", "e", "f", "g", "h"].iter().take(count) {
+                ui.leaf(Spec {
+                    text: label,
+                    width: Length::Fill(1),
+                    height: Length::Text,
+                    ..Spec::default()
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_scroll_box_gives_a_cell_on_its_right_to_a_bar_only_while_its_content_is_taller() {
+        let mut count = 5;
+        let frames = frames(WINDOW, vec![(0, vec![]); 4], |ui| {
+            letters(ui, count);
+            count = 8;
+        });
+        assert_eq!(frames[1].rect_of("a").width, 200);
+        assert_eq!(frames[3].rect_of("a").width, 190);
+    }
+
+    #[test]
+    fn dragging_a_scroll_box_thumb_moves_its_content_with_it() {
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![]),
+            (2, vec![]),
+            (3, vec![press((195.0, 5.0), 3)]),
+            (4, vec![move_to((195.0, 25.0))]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| letters(ui, 8));
+
+        // the thumb is 100 * 100 / 160 = 62 pixels long, so 38 pixels of
+        // track stand for 60 of content and 20 pixels move it 31.6
+        assert_eq!(frames[4].rect_of("a").y, -32);
     }
 }

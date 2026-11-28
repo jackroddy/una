@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
 
-use super::{Id, Length, Look, Node, Spec, Ui, hash};
+use super::{Flow, Id, Length, Look, Node, Span, Spec, Ui, hash};
 use crate::grid::Rect;
+use crate::panes::Axis;
 use crate::surface::{self, Asked, Placement, Surface, SurfaceFrame, SurfaceSignal};
 
 /// What a box knows of the app-drawn pane it shows.
@@ -20,8 +21,7 @@ struct Reported((u32, u32));
 impl Ui {
     /// A box that fills its parent and shows `surface`.
     pub fn surface(&mut self, surface: &mut Surface) -> SurfaceSignal {
-        let seed = self.seeds.last().copied().unwrap_or(0);
-        let id = Id(hash(seed, ("surface", surface.number())).max(1));
+        let id = self.surface_id(surface);
         let index = self.push(&Spec {
             id,
             width: Length::Fill(1),
@@ -53,6 +53,76 @@ impl Ui {
             signal,
             size,
             resized,
+            scrolled_to: (None, None),
+        }
+    }
+
+    fn surface_id(&self, surface: &Surface) -> Id {
+        let seed = self.seeds.last().copied().unwrap_or(0);
+        Id(hash(seed, ("surface", surface.number())).max(1))
+    }
+
+    /// `surface`, with a scroll bar for `across` along its bottom edge and
+    /// one for `down` along its right edge. Each bar shows while its
+    /// content is longer than its view, and the box fills its parent.
+    pub fn scrolled_surface(
+        &mut self,
+        surface: &mut Surface,
+        across: Option<Span>,
+        down: Option<Span>,
+    ) -> SurfaceSignal {
+        let id = self.surface_id(surface);
+        let across_id = Id(hash(id.0, "##across").max(1));
+        let down_id = Id(hash(id.0, "##down").max(1));
+        let across = across.filter(Span::overflows);
+        let down = down.filter(Span::overflows);
+        let across_to = across.and_then(|span| self.drag_bar(across_id, Axis::Horizontal, span));
+        let down_to = down.and_then(|span| self.drag_bar(down_id, Axis::Vertical, span));
+        let across_room = self.rect(across_id).map_or(0, |rect| rect.width);
+        let down_room = self.rect(down_id).map_or(0, |rect| rect.height);
+        let fill = Spec {
+            width: Length::Fill(1),
+            height: Length::Fill(1),
+            ..Spec::default()
+        };
+        let face = self.style.face;
+        let mut signal = None;
+        self.group(fill, |ui| {
+            let row = Spec {
+                flow: Flow::Row,
+                ..fill
+            };
+            ui.group(row, |ui| {
+                signal = Some(ui.surface(surface));
+                if let Some(span) = down {
+                    let start = down_to.unwrap_or(span.start);
+                    ui.scroll_bar(down_id, Axis::Vertical, Span { start, ..span }, down_room);
+                }
+            });
+            if let Some(span) = across {
+                let row = Spec {
+                    flow: Flow::Row,
+                    width: Length::Fill(1),
+                    ..Spec::default()
+                };
+                ui.group(row, |ui| {
+                    let start = across_to.unwrap_or(span.start);
+                    let span = Span { start, ..span };
+                    ui.scroll_bar(across_id, Axis::Horizontal, span, across_room);
+                    if down.is_some() {
+                        ui.leaf(Spec {
+                            width: Length::Cells(1),
+                            height: Length::Cells(1),
+                            face,
+                            ..Spec::default()
+                        });
+                    }
+                });
+            }
+        });
+        SurfaceSignal {
+            scrolled_to: (across_to, down_to),
+            ..signal.unwrap()
         }
     }
 
@@ -288,5 +358,64 @@ mod tests {
                 .iter()
                 .any(|signal| signal.signal.scrolled == (0.0, 1.0))
         );
+    }
+
+    #[test]
+    fn a_scrolled_surface_gives_a_cell_to_the_bar_of_each_axis_that_overflows() {
+        let mut surface = Surface::new();
+        let mut sizes = Vec::new();
+        let long = crate::ui::Span {
+            content: 1000.0,
+            start: 0.0,
+            view: 80.0,
+        };
+        let short = crate::ui::Span {
+            content: 50.0,
+            ..long
+        };
+        let spans = [
+            (None, None),
+            (Some(long), None),
+            (Some(long), Some(short)),
+            (Some(long), Some(long)),
+        ];
+        for (across, down) in spans {
+            let mut size = (0, 0);
+            frames(WINDOW, vec![(0, vec![])], |ui| {
+                size = ui.scrolled_surface(&mut surface, across, down).size;
+            });
+            sizes.push(size);
+        }
+        assert_eq!(sizes, [(200, 100), (200, 80), (200, 80), (190, 80)]);
+    }
+
+    #[test]
+    fn dragging_a_scrolled_surface_bar_hands_back_the_start_under_the_thumb() {
+        let mut surface = Surface::new();
+        let mut start = 0.0;
+        let mut dragged = Vec::new();
+        let steps = vec![
+            (0, vec![]),
+            (10, vec![]),
+            (20, vec![test::press((195.0, 5.0), 20)]),
+            (30, vec![test::move_to((195.0, 35.0))]),
+            (40, vec![test::release((195.0, 35.0), 40)]),
+        ];
+        frames(WINDOW, steps, |ui| {
+            let down = crate::ui::Span {
+                content: 1000.0,
+                start,
+                view: 100.0,
+            };
+            let signal = ui.scrolled_surface(&mut surface, None, Some(down));
+            if let Some(to) = signal.scrolled_to.1 {
+                start = to;
+                dragged.push(to);
+            }
+        });
+
+        // the thumb is 20 pixels, the least it can be, so 80 pixels of
+        // track stand for 900 of content and 30 pixels move it 337.5
+        assert_eq!(dragged, [337.5]);
     }
 }
