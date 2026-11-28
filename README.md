@@ -36,9 +36,7 @@ una has been tested on Hyprland 0.56.2.
 
 ## installation
 
-una isn't on crates.io yet, so add it from git:
-
-    cargo add una --git https://github.com/jackroddy/una
+    cargo add una
 
 To run the examples, clone the repository and run one by name:
 
