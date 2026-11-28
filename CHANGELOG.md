@@ -9,6 +9,15 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 ## [Unreleased]
 
+### Added
+
+- `SettingsLayer`, what one settings file sets, with `None` for each key the file leaves out. `SettingsLayer::parse` reads one from a file's text and path, and fails with `SettingsError` only when the text is not TOML. A relative `theme` starts in that file's directory. `Settings::merge` lays a layer over settings, and merges `keys` and `colors` per key. `App::settings_layer` lays an app's own layer over una's settings, and una lays it again after every reload of `una.toml`. `Ui::set_settings_layer` replaces that layer from a frame through `Requests::settings_layer`, for an app that watches its own file.
+- An empty chord in `[keys]` unbinds a command, so `zoom = ""` under `[keys.pane]` leaves `pane.zoom` with no chord.
+
+### Changed
+
+- `Settings::keys` and `Ui::set_chords` hold an `Option<Chord>` for each command id, with `None` for a command the settings unbind.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

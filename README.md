@@ -201,7 +201,8 @@ docs.
 
 Every una app reads its settings from `una/una.toml` under
 `$XDG_CONFIG_HOME`, or under `~/.config` when that's unset. una reads the
-file again when it changes.
+file again when it changes. An app can lay settings of its own over this
+file's, and its documentation says where they live.
 
 This file sets each key that has a default to its default. It also gives
 one command a chord and sets one colour:
@@ -227,8 +228,9 @@ pane.zoom = "ctrl+z"
 accent = "#5BA0DA"
 ```
 
-A chord in `[keys]` replaces the default. Each key under `[keys]` is a
-command's id. An app's documentation lists the ids of its own commands.
+A chord in `[keys]` replaces the default, and an empty one, as in
+`pane.zoom = ""`, leaves the command with no chord. Each key under `[keys]`
+is a command's id. An app's documentation lists the ids of its own commands.
 una's commands are:
 
 - `palette.open`

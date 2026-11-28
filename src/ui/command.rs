@@ -52,7 +52,8 @@ fn matching(commands: &[Command], filter: &str) -> Vec<(String, String)> {
 impl Ui {
     /// Declares a command for this frame, with `title` shown in the
     /// palette. Returns true when it was run. A chord the settings give
-    /// `id`, a dotted name such as `pane.zoom`, replaces `chord`.
+    /// `id`, a dotted name such as `pane.zoom`, replaces `chord`, and
+    /// settings that unbind `id` leave it with none.
     ///
     /// # Panics
     ///
@@ -73,7 +74,7 @@ impl Ui {
             }
             return false;
         }
-        let chord = self.chords.get(id).copied().or(written);
+        let chord = self.chords.get(id).copied().unwrap_or(written);
         self.commands.push(Command {
             id: id.to_string(),
             title: title.to_string(),
@@ -94,8 +95,9 @@ impl Ui {
         });
     }
 
-    /// The chords the settings file gives to commands, by id.
-    pub fn set_chords(&mut self, keys: Vec<(String, Chord)>) {
+    /// The chords the settings give to commands, by id. `None` unbinds the
+    /// command.
+    pub fn set_chords(&mut self, keys: Vec<(String, Option<Chord>)>) {
         self.chords = keys.into_iter().collect();
     }
 
@@ -422,13 +424,26 @@ mod tests {
             (2, vec![chord("alt+o")]),
         ];
         frames(WINDOW, steps, |ui| {
-            let keys = vec![("file.open".to_string(), Chord::parse("alt+o").unwrap())];
+            let keys = vec![("file.open".to_string(), Chord::parse("alt+o"))];
             ui.set_chords(keys);
             if ui.command("file.open", "Open a file", Some("ctrl+o")) {
                 runs += 1;
             }
         });
         assert_eq!(runs, 1);
+    }
+
+    #[test]
+    fn settings_that_unbind_a_command_leave_it_with_no_chord() {
+        let mut runs = 0;
+        let steps = vec![(0, vec![]), (1, vec![chord("ctrl+o")])];
+        frames(WINDOW, steps, |ui| {
+            ui.set_chords(vec![("file.open".to_string(), None)]);
+            if ui.command("file.open", "Open a file", Some("ctrl+o")) {
+                runs += 1;
+            }
+        });
+        assert_eq!(runs, 0);
     }
 
     #[test]

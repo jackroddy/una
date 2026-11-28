@@ -11,7 +11,7 @@ use crate::image::{Image, Images};
 use crate::input::{Chord, Cursor, Event, KeyEvent, Modifier, Mods};
 use crate::scene::{Face, ImageId, Scene};
 use crate::text::Fonts;
-use crate::theme::{Palette, Rgba, mix};
+use crate::theme::{Palette, Rgba, SettingsLayer, mix};
 
 mod bar;
 mod chrome;
@@ -286,6 +286,9 @@ pub struct Requests {
 
     /// An input method is wanted, with the caret at this rectangle.
     pub text_input: Option<Rect>,
+
+    /// The app's settings layer, to replace the one laid over una's file.
+    pub settings_layer: Option<SettingsLayer>,
 }
 
 /// A set of boxes drawn above the ones below it, and hit before them.
@@ -538,7 +541,7 @@ pub struct Ui {
     key_takers: HashSet<Id>,
 
     /// The chords the settings give to commands, by id.
-    chords: HashMap<String, Chord>,
+    chords: HashMap<String, Option<Chord>>,
 
     /// The id of the command that runs in this build.
     running: Option<String>,
@@ -1045,6 +1048,12 @@ impl Ui {
     pub fn close_requested(&self) -> bool {
         self.asked_close.set(true);
         self.route.close
+    }
+
+    /// Replaces the app's settings layer, for an app that watches its own
+    /// file. `App` lays it over una's settings after this frame.
+    pub fn set_settings_layer(&mut self, layer: SettingsLayer) {
+        self.requests.settings_layer = Some(layer);
     }
 
     /// Ends `App::run` after this frame.

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -200,8 +201,8 @@ pub(crate) fn xdg_home(variable: &str, fallback: &str) -> Option<PathBuf> {
 
 pub(crate) const DEFAULT_FONT: &str = "JetBrainsMono Nerd Font";
 
-/// The font, sizes, keys and colours every una app shares, from
-/// `una/una.toml` in the user's config directory.
+/// The font, sizes, keys and colours every una app shares: the defaults,
+/// then `una/una.toml` in the user's config directory, then the app's layer.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub font: String,
@@ -215,8 +216,9 @@ pub struct Settings {
     /// The key held to show a pane's bar and to drag a pane.
     pub pane_modifier: Modifier,
 
-    /// A command's id and the chord the user gave it.
-    pub keys: Vec<(String, Chord)>,
+    /// A command's id and the chord the user gave it. `None` unbinds the
+    /// command.
+    pub keys: Vec<(String, Option<Chord>)>,
 
     /// The colours file `theme` names, with `~/` taken as the home
     /// directory and a relative path taken from the settings file's directory.
@@ -229,6 +231,12 @@ pub struct Settings {
     /// The file's modification time when it was last read, or `None`
     /// when there was no file.
     modified: Option<SystemTime>,
+
+    /// What una's file sets, as it was last read without an error.
+    una: SettingsLayer,
+
+    /// What the app lays over una's file.
+    app: SettingsLayer,
 }
 
 impl Default for Settings {
@@ -243,6 +251,8 @@ impl Default for Settings {
             colors: Vec::new(),
             path: None,
             modified: None,
+            una: SettingsLayer::default(),
+            app: SettingsLayer::default(),
         }
     }
 }
@@ -264,7 +274,8 @@ impl Settings {
         settings
     }
 
-    /// Reads the file again if it changed. Returns true when a setting changed.
+    /// Reads the file again if it changed, and lays the app's layer over
+    /// it. Returns true when a setting changed.
     pub fn refresh(&mut self) -> bool {
         let Some(path) = self.path.clone() else {
             return false;
@@ -277,64 +288,150 @@ impl Settings {
         }
         self.modified = modified;
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let mut settings = match Settings::parse(&text, &path) {
-            Ok(settings) => settings,
+        match SettingsLayer::parse(&text, &path) {
+            Ok(layer) => self.una = layer,
             Err(error) => {
                 eprintln!("una: {}: {error}", path.display());
                 return false;
             }
+        }
+        self.rebuild()
+    }
+
+    /// Lays `layer` over these settings. `keys` and `colors` merge per key.
+    pub fn merge(&mut self, layer: &SettingsLayer) {
+        if let Some(font) = &layer.font {
+            self.font = font.clone();
+        }
+        if let Some(size) = layer.size {
+            self.size = size;
+        }
+        if let Some(size) = layer.large_size {
+            self.large_size = size;
+        }
+        if let Some(modifier) = layer.pane_modifier {
+            self.pane_modifier = modifier;
+        }
+        if let Some(theme) = &layer.theme {
+            self.theme = Some(theme.clone());
+        }
+        merge_by_key(&mut self.keys, &layer.keys);
+        merge_by_key(&mut self.colors, &layer.colors);
+    }
+
+    /// Replaces the app's layer, and lays it over una's file. Returns true
+    /// when a setting changed.
+    pub(crate) fn set_app_layer(&mut self, layer: SettingsLayer) -> bool {
+        self.app = layer;
+        self.rebuild()
+    }
+
+    /// Builds the settings again from the defaults, una's layer and the
+    /// app's layer. Returns true when a setting changed.
+    fn rebuild(&mut self) -> bool {
+        let mut settings = Settings {
+            path: self.path.clone(),
+            modified: self.modified,
+            una: self.una.clone(),
+            app: self.app.clone(),
+            ..Settings::default()
         };
-        settings.path = self.path.clone();
-        settings.modified = self.modified;
+        settings.merge(&self.una);
+        settings.merge(&self.app);
         let changed = settings != *self;
         *self = settings;
         changed
     }
+}
 
-    /// The settings `text` gives, with the default for each key it lacks.
-    /// A key with a value of the wrong kind is reported on standard error
-    /// and keeps its default.
-    fn parse(text: &str, path: &Path) -> Result<Settings, toml::de::Error> {
-        let table: toml::Table = text.parse()?;
-        let mut settings = Settings::default();
+/// Replaces the entry in `into` of each key in `from`, and adds the keys
+/// `into` lacks, keeping the order `from` gives them.
+fn merge_by_key<T: Clone>(into: &mut Vec<(String, T)>, from: &[(String, T)]) {
+    for (key, value) in from {
+        into.retain(|(old, _)| old != key);
+        into.push((key.clone(), value.clone()));
+    }
+}
+
+/// What one settings file sets. A key the file leaves out is `None`.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct SettingsLayer {
+    pub font: Option<String>,
+    pub size: Option<f32>,
+    pub large_size: Option<f32>,
+    pub pane_modifier: Option<Modifier>,
+
+    /// A command's id and its chord. `None` unbinds the command.
+    pub keys: Vec<(String, Option<Chord>)>,
+
+    /// The colours file `theme` names, with `~/` taken as the home
+    /// directory and a relative path taken from the file's directory.
+    pub theme: Option<PathBuf>,
+
+    /// A `Palette` key and the colour the `[colors]` table gives it.
+    pub colors: Vec<(String, Rgba)>,
+}
+
+impl SettingsLayer {
+    /// The settings `text` gives, read from the file at `path`. A key with
+    /// a value of the wrong kind is reported on standard error and left out.
+    ///
+    /// # Errors
+    ///
+    /// When `text` is not TOML.
+    pub fn parse(text: &str, path: &Path) -> Result<SettingsLayer, SettingsError> {
+        let table: toml::Table = text.parse().map_err(SettingsError)?;
+        let mut layer = SettingsLayer::default();
         let wrong =
             |key: &str| eprintln!("una: {}: {key} has a value una cannot use", path.display());
         for (key, value) in &table {
             match key.as_str() {
                 "font" => match value.as_str() {
-                    Some(font) => settings.font = font.to_string(),
+                    Some(font) => layer.font = Some(font.to_string()),
                     None => wrong(key),
                 },
                 "size" => match number(value) {
-                    Some(size) => settings.size = size,
+                    Some(size) => layer.size = Some(size),
                     None => wrong(key),
                 },
                 "large_size" => match number(value) {
-                    Some(size) => settings.large_size = size,
+                    Some(size) => layer.large_size = Some(size),
                     None => wrong(key),
                 },
                 "pane_modifier" => match value.as_str().and_then(parse_modifier) {
-                    Some(modifier) => settings.pane_modifier = modifier,
+                    Some(modifier) => layer.pane_modifier = Some(modifier),
                     None => wrong(key),
                 },
                 "keys" => match value.as_table() {
-                    Some(keys) => parse_keys(keys, "", path, &mut settings.keys),
+                    Some(keys) => parse_keys(keys, "", path, &mut layer.keys),
                     None => wrong(key),
                 },
                 "theme" => match value.as_str().and_then(|theme| theme_path(theme, path)) {
-                    Some(theme) => settings.theme = Some(theme),
+                    Some(theme) => layer.theme = Some(theme),
                     None => wrong(key),
                 },
                 "colors" => match value.as_table() {
-                    Some(colors) => parse_colors(colors, path, &mut settings.colors),
+                    Some(colors) => parse_colors(colors, path, &mut layer.colors),
                     None => wrong(key),
                 },
                 _ => eprintln!("una: {}: {key} is not a setting", path.display()),
             }
         }
-        Ok(settings)
+        Ok(layer)
     }
 }
+
+/// Why a settings file's text could not be read: it is not TOML.
+#[derive(Debug)]
+pub struct SettingsError(toml::de::Error);
+
+impl fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for SettingsError {}
 
 /// A positive number, written with or without a fraction.
 fn number(value: &toml::Value) -> Option<f32> {
@@ -357,16 +454,25 @@ fn parse_modifier(name: &str) -> Option<Modifier> {
 }
 
 /// Adds each command id in `keys` with its chord to `parsed`, leaving out
-/// and reporting those that do not parse. A table nested in `keys` adds
-/// its own name and a dot before the ids in it.
-fn parse_keys(keys: &toml::Table, prefix: &str, path: &Path, parsed: &mut Vec<(String, Chord)>) {
+/// and reporting those that do not parse. An empty string unbinds the id.
+/// A table nested in `keys` adds its own name and a dot before the ids in it.
+fn parse_keys(
+    keys: &toml::Table,
+    prefix: &str,
+    path: &Path,
+    parsed: &mut Vec<(String, Option<Chord>)>,
+) {
     for (name, value) in keys {
         let id = format!("{prefix}{name}");
         if let Some(table) = value.as_table() {
             parse_keys(table, &format!("{id}."), path, parsed);
             continue;
         }
-        match value.as_str().and_then(Chord::parse) {
+        let chord = value.as_str().and_then(|text| match text {
+            "" => Some(None),
+            text => Chord::parse(text).map(Some),
+        });
+        match chord {
             Some(chord) => parsed.push((id, chord)),
             None => eprintln!(
                 "una: {}: the chord for {id:?} is not a chord",
@@ -552,8 +658,14 @@ mod tests {
         assert_eq!(palette.border, hex(0x102030));
     }
 
+    fn layer(text: &str) -> SettingsLayer {
+        SettingsLayer::parse(text, Path::new("una.toml")).unwrap()
+    }
+
     fn parsed(text: &str) -> Settings {
-        Settings::parse(text, Path::new("una.toml")).unwrap()
+        let mut settings = Settings::default();
+        settings.merge(&layer(text));
+        settings
     }
 
     #[test]
@@ -574,7 +686,7 @@ mod tests {
         assert_eq!(settings.font, "Iosevka");
         assert_eq!((settings.size, settings.large_size), (13.5, 18.0));
         assert_eq!(settings.pane_modifier, Modifier::Logo);
-        let palette = Chord::parse("ctrl+shift+p").unwrap();
+        let palette = Chord::parse("ctrl+shift+p");
         assert_eq!(settings.keys, [("palette.open".to_string(), palette)]);
     }
 
@@ -591,8 +703,8 @@ mod tests {
 
     #[test]
     fn a_dotted_key_and_a_nested_table_under_keys_both_give_a_dotted_id() {
-        let zoom = Chord::parse("ctrl+z").unwrap();
-        let close = Chord::parse("ctrl+w").unwrap();
+        let zoom = Chord::parse("ctrl+z");
+        let close = Chord::parse("ctrl+w");
         let settings = parsed("[keys]\npane.zoom = \"ctrl+z\"\n");
         assert_eq!(settings.keys, [("pane.zoom".to_string(), zoom)]);
         let settings = parsed("[keys.pane]\nzoom = \"ctrl+z\"\n");
@@ -663,5 +775,92 @@ mod tests {
         assert_eq!(settings.size, 18.0);
         write(&path, "size = 18\n# touched\n", 4_000);
         assert!(!settings.refresh());
+    }
+
+    #[test]
+    fn a_layer_holds_only_the_keys_its_text_sets() {
+        let layer = layer("size = 16\n\n[colors]\nred = \"#FF0000\"\n");
+        let expected = SettingsLayer {
+            size: Some(16.0),
+            colors: vec![("red".to_string(), hex(0xFF0000))],
+            ..SettingsLayer::default()
+        };
+        assert_eq!(layer, expected);
+    }
+
+    #[test]
+    fn an_empty_chord_unbinds_its_command() {
+        let layer = layer("[keys.pane]\nzoom = \"\"\nclose = \"ctrl+w\"\n");
+        let keys = [
+            ("pane.close".to_string(), Chord::parse("ctrl+w")),
+            ("pane.zoom".to_string(), None),
+        ];
+        assert_eq!(layer.keys, keys);
+    }
+
+    #[test]
+    fn a_relative_theme_in_a_layer_starts_in_the_directory_of_its_file() {
+        let layer =
+            SettingsLayer::parse("theme = \"dark.toml\"\n", Path::new("/apps/kata/kata.toml"));
+        assert_eq!(
+            layer.unwrap().theme,
+            Some(PathBuf::from("/apps/kata/dark.toml"))
+        );
+    }
+
+    #[test]
+    fn text_that_is_not_toml_is_an_error() {
+        assert!(SettingsLayer::parse("size = ", Path::new("una.toml")).is_err());
+    }
+
+    #[test]
+    fn merge_replaces_what_the_layer_sets_and_merges_keys_and_colors_per_key() {
+        let mut settings = parsed(
+            "size = 16\nfont = \"Iosevka\"\n\n[keys]\npane.zoom = \"ctrl+z\"\npane.close = \"ctrl+w\"\n\n[colors]\nred = \"#FF0000\"\ngreen = \"#00FF00\"\n",
+        );
+        settings.merge(&layer(
+            "size = 12\n\n[keys]\npane.zoom = \"\"\n\n[colors]\nred = \"#0000FF\"\n",
+        ));
+        assert_eq!(settings.size, 12.0);
+        assert_eq!(settings.font, "Iosevka");
+        let keys = [
+            ("pane.close".to_string(), Chord::parse("ctrl+w")),
+            ("pane.zoom".to_string(), None),
+        ];
+        assert_eq!(settings.keys, keys);
+        let colors = [
+            ("green".to_string(), hex(0x00FF00)),
+            ("red".to_string(), hex(0x0000FF)),
+        ];
+        assert_eq!(settings.colors, colors);
+    }
+
+    #[test]
+    fn the_app_layer_lies_over_una_s_file_after_every_reload() {
+        let path = scratch_file("layered.toml");
+        write(
+            &path,
+            "size = 16\n\n[keys]\npane.zoom = \"ctrl+z\"\n",
+            1_000,
+        );
+        let mut settings = Settings::from_file(Some(path.clone()));
+        let app = layer("size = 12\n\n[keys]\npane.close = \"ctrl+w\"\n");
+        assert!(settings.set_app_layer(app.clone()));
+        assert!(!settings.set_app_layer(app));
+        assert_eq!(settings.size, 12.0);
+        write(
+            &path,
+            "size = 18\nlarge_size = 30\n\n[keys]\npane.zoom = \"ctrl+m\"\n",
+            2_000,
+        );
+        assert!(settings.refresh());
+        assert_eq!((settings.size, settings.large_size), (12.0, 30.0));
+        let keys = [
+            ("pane.zoom".to_string(), Chord::parse("ctrl+m")),
+            ("pane.close".to_string(), Chord::parse("ctrl+w")),
+        ];
+        assert_eq!(settings.keys, keys);
+        assert!(settings.set_app_layer(SettingsLayer::default()));
+        assert_eq!(settings.size, 18.0);
     }
 }

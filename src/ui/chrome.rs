@@ -1480,8 +1480,8 @@ mod tests {
             ("pane.zoom", "alt+m"),
             ("pane.close", "alt+w"),
         ];
-        let keys: Vec<(String, Chord)> = (bound.iter())
-            .map(|(id, text)| (id.to_string(), Chord::parse(text).unwrap()))
+        let keys: Vec<(String, Option<Chord>)> = (bound.iter())
+            .map(|(id, text)| (id.to_string(), Chord::parse(text)))
             .collect();
         let pressed = ["", "alt+j", "alt+shift+h", "alt+n", "alt+m", "alt+w"];
         let steps = (pressed.iter().enumerate())

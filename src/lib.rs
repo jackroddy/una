@@ -28,7 +28,7 @@ pub use picker::{PickFile, PickMode, Picked};
 pub use scene::{Face, Filter, ImageId, Scene, Shape};
 pub use surface::{Buffer, Format, Surface, SurfaceSignal};
 pub use text::{Font, Fonts, Glyph, columns, fit, tail};
-pub use theme::{Palette, Rgba, SHADOW, Settings, Theme, mix};
+pub use theme::{Palette, Rgba, SHADOW, Settings, SettingsError, SettingsLayer, Theme, mix};
 pub use ui::{
     Align, Answer, Choice, FieldSignal, Flow, FrameInput, Id, Layer, Length, ListSignal, Look,
     MenuEntry, MenuSignal, Metrics, PanePart, PanesSignal, Pinch, Requests, RowsSignal, Signal,

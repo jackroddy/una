@@ -9,7 +9,7 @@ use crate::paint::Painter;
 use crate::picker::Memory;
 use crate::scene::{Scene, Shape};
 use crate::text::{Font, Fonts};
-use crate::theme::{Settings, Theme};
+use crate::theme::{Settings, SettingsLayer, Theme};
 use crate::ui::{FrameInput, Metrics, Ui};
 use crate::wayland::{Due, Window};
 
@@ -100,6 +100,14 @@ impl App {
         self.window.set_title(title);
     }
 
+    /// Lays `layer` over una's settings, now and after every reload of
+    /// una's file.
+    pub fn settings_layer(&mut self, layer: SettingsLayer) {
+        if self.settings.set_app_layer(layer) {
+            self.apply_settings();
+        }
+    }
+
     /// Asks for a frame from any thread.
     pub fn waker(&self) -> Waker {
         Waker(self.ping.clone())
@@ -184,6 +192,9 @@ impl App {
                 self.window.set_primary(text);
             }
             self.window.set_text_input(requests.text_input);
+            if let Some(layer) = requests.settings_layer {
+                self.settings_layer(layer);
+            }
             if requests.again {
                 self.window.request_paint();
             }
@@ -227,18 +238,24 @@ impl App {
     /// when either changed.
     fn refresh(&mut self) {
         if self.settings.refresh() {
-            self.ui
-                .set_settings_pane_modifier(self.settings.pane_modifier);
-            self.ui.set_chords(self.settings.keys.clone());
-            self.fonts_scale = None;
-            self.window.request_paint();
-        }
-
-        // after the settings, which name the colours file
-        if self.theme.refresh(&self.settings) {
+            self.apply_settings();
+        } else if self.theme.refresh(&self.settings) {
             self.ui.set_palette(self.theme.palette.clone());
             self.window.request_paint();
         }
+    }
+
+    /// Gives the `Ui` the settings in force, and reads the colours file
+    /// they name.
+    fn apply_settings(&mut self) {
+        self.ui
+            .set_settings_pane_modifier(self.settings.pane_modifier);
+        self.ui.set_chords(self.settings.keys.clone());
+        self.fonts_scale = None;
+        if self.theme.refresh(&self.settings) {
+            self.ui.set_palette(self.theme.palette.clone());
+        }
+        self.window.request_paint();
     }
 
     /// Loads the fonts at the window's scale and empties the glyph atlas,
