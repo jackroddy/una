@@ -14,6 +14,7 @@ una's widgets include:
 - buttons, toggles, labels, tabs, images and a spinner
 - text fields of one line or many, number boxes and colour pickers
 - lists, tables and trees of any length
+- a scrolling view of styled text
 - menus, dropdowns, dialogs and tooltips
 - a file picker
 - a command palette
@@ -74,7 +75,7 @@ fn main() {
 menus, a dialog and tooltips. `examples/gallery.rs` adds a number box, a
 colour picker, a text box of many lines and a spinner. `examples/tree.rs`
 shows a tree of 10,000 rows. `examples/table.rs` shows a table of 100,000
-rows.
+rows. `examples/markdown.rs` shows this README as styled text.
 
 `examples/widgets.rs` also declares commands with `Ui::command`, which
 returns true in the frame where its command runs. A command runs from its

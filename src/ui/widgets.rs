@@ -184,7 +184,7 @@ pub(super) struct ListInput {
 }
 
 /// A bar's span over `count` rows with `whole` of them in view, from `first`.
-fn rows_span(count: usize, first: usize, whole: usize) -> Span {
+pub(super) fn rows_span(count: usize, first: usize, whole: usize) -> Span {
     Span {
         content: count as f64,
         start: first as f64,

@@ -26,6 +26,7 @@ mod overlay;
 mod pick;
 mod route;
 mod scroll;
+mod styled;
 mod surface;
 mod table;
 #[cfg(test)]
@@ -39,6 +40,7 @@ use command::{Command, CommandPalette};
 pub use field::FieldSignal;
 pub use overlay::{Answer, Choice, MenuEntry, MenuSignal};
 use route::{Route, Typed};
+pub use styled::{Line, Run};
 use surface::Shown;
 pub use table::Column;
 pub use tree::{TreeRow, TreeSignal};

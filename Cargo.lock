@@ -75,6 +75,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "cmr"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1f1531c6dbdb7fbf467730f51f7e4e4700f7b3c780bd46d2cf1c9dad0bb82d2"
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -589,6 +595,7 @@ name = "una"
 version = "0.2.0"
 dependencies = [
  "calloop",
+ "cmr",
  "fontdb",
  "glow",
  "khronos-egl",
