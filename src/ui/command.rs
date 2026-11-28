@@ -199,6 +199,23 @@ impl Ui {
         });
     }
 
+    /// Opens the command palette inside the groups with the titles
+    /// `groups`, outermost first, with `text` in its field and the caret at
+    /// its end. Where the next build declares no group on that path, the
+    /// palette opens in the deepest group it found.
+    pub fn open_palette_in(&mut self, groups: &[&str], text: &str) {
+        let mut open = self.command_palette.take().unwrap_or(CommandPalette {
+            filter: String::new(),
+            selected: 0,
+            path: Vec::new(),
+            filled: None,
+            return_focus: self.route.focus,
+        });
+        open.path = groups.iter().map(|title| title.to_string()).collect();
+        self.fill_palette(&mut open, text.to_string());
+        self.command_palette = Some(open);
+    }
+
     /// The number of commands, groups and completions this build has
     /// declared.
     fn declared(&self) -> usize {
@@ -319,6 +336,9 @@ impl Ui {
             });
         });
         if picked.run.is_none() && !picked.closed {
+            if open.filled.is_some() {
+                self.requests.again = true;
+            }
             self.command_palette = Some(open);
             return;
         }
@@ -1152,11 +1172,32 @@ mod tests {
         assert_eq!(queries.last().unwrap(), "");
     }
 
-    /// The commands run over `steps` in an app with a group `Name` that
-    /// declares a command before it reads the query and completes the
-    /// query to two names. With `set`, it declares a command from the
-    /// query after it reads it. The palette is opened in the second frame,
-    /// the group in the third, and "a" is typed in the fourth.
+    /// Declares a group `Name` that declares a command before it reads the
+    /// query and completes the query to two names. With `set`, it declares
+    /// a command from the query after it reads it. The commands run are
+    /// pushed to `runs`.
+    fn name_group(ui: &mut Ui, set: bool, runs: &mut Vec<String>) {
+        ui.command_group("Name", |ui| {
+            if ui.command("name.clear", "Clear the name", None) {
+                runs.push("cleared".to_string());
+            }
+            let Some(query) = ui.palette_query().map(str::to_string) else {
+                return;
+            };
+            if set && ui.command("name.set", &format!("Name it {query}"), None) {
+                runs.push(query.clone());
+            }
+            for name in ["Alan", "Ada"] {
+                if name != query {
+                    ui.completion(name, name);
+                }
+            }
+        });
+    }
+
+    /// The commands run over `steps` in an app that declares `name_group`,
+    /// with the palette opened in the second frame, the group in the third,
+    /// and "a" typed in the fourth.
     fn names(steps: Vec<(u64, Vec<Event>)>, set: bool) -> Vec<String> {
         let mut runs = Vec::new();
         let mut all = vec![
@@ -1166,25 +1207,58 @@ mod tests {
             (3, vec![Event::Text("a".into())]),
         ];
         all.extend(steps);
-        frames(WINDOW, all, |ui| {
-            ui.command_group("Name", |ui| {
-                if ui.command("name.clear", "Clear the name", None) {
-                    runs.push("cleared".to_string());
-                }
-                let Some(query) = ui.palette_query().map(str::to_string) else {
-                    return;
-                };
-                if set && ui.command("name.set", &format!("Name it {query}"), None) {
-                    runs.push(query.clone());
-                }
-                for name in ["Alan", "Ada"] {
-                    if name != query {
-                        ui.completion(name, name);
-                    }
-                }
-            });
-        });
+        frames(WINDOW, all, |ui| name_group(ui, set, &mut runs));
         runs
+    }
+
+    /// The frames of `steps` over an app that declares `name_group` with
+    /// `set`, and opens the palette in `groups` with `text` in the second
+    /// frame, a frame with no events, and the commands run.
+    fn opened_in(
+        groups: &[&str],
+        text: &str,
+        steps: Vec<(u64, Vec<Event>)>,
+    ) -> (Vec<Frame>, Vec<String>) {
+        let mut runs = Vec::new();
+        let mut all = vec![(0, vec![]), (1, vec![])];
+        all.extend(steps);
+        let frames = frames(WINDOW, all, |ui| {
+            if ui.now_ms() == 1 {
+                ui.open_palette_in(groups, text);
+            }
+            name_group(ui, true, &mut runs);
+        });
+        (frames, runs)
+    }
+
+    #[test]
+    fn opening_the_palette_in_a_group_shows_its_commands_from_the_text_and_selects_one() {
+        let steps = vec![(2, vec![]), (3, vec![press(Key::Enter)])];
+        let (frames, runs) = opened_in(&["Name"], "A", steps);
+        assert!(frames[1].requests.again);
+        let shown = &frames[2];
+        assert!(shown.shows("Name it A"));
+        assert!(shown.shows("Alan"));
+        assert!(!shown.shows("Command palette"));
+        assert_eq!(runs, ["A"]);
+    }
+
+    #[test]
+    fn opening_the_palette_in_a_group_puts_the_caret_at_the_end_of_the_text() {
+        let steps = vec![(2, vec![]), (3, vec![Event::Text("l".into())])];
+        let (frames, _) = opened_in(&["Name"], "A", steps);
+        assert!(frames[3].shows("Name it Al"));
+    }
+
+    #[test]
+    fn opening_the_palette_in_groups_not_declared_opens_it_at_the_deepest_level_found() {
+        let (frames, _) = opened_in(&["Name", "Nope"], "A", vec![(2, vec![])]);
+        assert!(frames[2].shows("Name it A"));
+        assert!(!frames[2].shows("Name › Nope"));
+        let (frames, _) = opened_in(&["Nope"], "a", vec![(2, vec![])]);
+        assert!(frames[2].shows("Name"));
+        assert!(frames[2].shows("Command palette"));
+        assert!(!frames[2].shows("Clear the name"));
     }
 
     #[test]

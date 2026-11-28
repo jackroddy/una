@@ -79,6 +79,12 @@ fn main() {
                 if ui.button("Commands…").clicked {
                     ui.open_palette();
                 }
+                ui.space(Length::Cells(1));
+                let button = ui.button("Name…");
+                ui.tooltip(button, "Opens the Name group with A typed");
+                if button.clicked {
+                    ui.open_palette_in(&["Name"], "A");
+                }
             });
             ui.row(|ui| {
                 ui.toggle("Wrap", &mut wrap);
