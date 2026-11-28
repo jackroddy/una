@@ -45,6 +45,9 @@ impl Ui {
         let content = surface::content(signal.rect, self.scale);
         let (dx, dy) = (content.x - signal.rect.x, content.y - signal.rect.y);
         signal.at = (signal.at).map(|(x, y)| (x - dx as f64, y - dy as f64));
+        if let Some(pinch) = &mut signal.pinched {
+            pinch.at = (pinch.at.0 - dx as f64, pinch.at.1 - dy as f64);
+        }
         signal.rect = content;
         let size = (content.width.max(0) as u32, content.height.max(0) as u32);
         let resized = self.state::<Reported>(id).0 != size;
@@ -358,6 +361,27 @@ mod tests {
                 .iter()
                 .any(|signal| signal.signal.scrolled == (0.0, 1.0))
         );
+    }
+
+    #[test]
+    fn a_pane_takes_the_frames_pinches_multiplied_and_centred_in_its_own_pixels() {
+        let mut surface = Surface::new();
+        let mut signals = Vec::new();
+        let pinch = |at, scale| crate::input::Event::Pinch { at, scale };
+        let steps = vec![
+            (0, vec![]),
+            (10, vec![pinch((40.0, 50.0), 1.5), pinch((50.0, 60.0), 0.5)]),
+            (20, vec![]),
+        ];
+        frames(WINDOW, steps, |ui| signals.push(pane(ui, &mut surface)));
+        let pinched: Vec<_> = (signals.iter())
+            .filter_map(|signal| signal.signal.pinched)
+            .collect();
+        let both = crate::ui::Pinch {
+            scale: 0.75,
+            at: (50.0, 40.0),
+        };
+        assert_eq!(pinched, [both]);
     }
 
     #[test]

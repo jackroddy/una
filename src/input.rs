@@ -27,6 +27,13 @@ pub enum Event {
         rows: f64,
         columns: f64,
     },
+
+    /// A touchpad pinch, as the factor its scale changed by since the
+    /// last pinch event, centred on `at`.
+    Pinch {
+        at: (f64, f64),
+        scale: f64,
+    },
     PointerLeft,
 
     /// The modifier keys held changed.

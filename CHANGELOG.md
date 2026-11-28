@@ -77,6 +77,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Shape::Line`, a stroke between two pixels with square ends, and `Shape::Gradient`, a rectangle shaded between the colours at its four corners.
 - `examples/timebar.rs`, a time bar drawn with `Ui::draw`, with a playhead that follows the pointer by the pixel.
 - `Ui::scrolled_surface`, an app-drawn pane with a scroll bar along its bottom edge and one along its right edge. The app gives each axis a `Span`: the length of its content, where the view starts and the length of the view, in any one unit. A bar shows while its content is longer than its view, and takes one cell of the pane. Dragging a bar's thumb puts the new start in `SurfaceSignal::scrolled_to`. The bars look like the list's.
+- Touchpad pinches. una binds `zwp_pointer_gestures_v1` when the compositor offers it and reports each step of a pinch as `Event::Pinch`. The pinches of a frame reach the app-drawn pane under the pointer as `Signal::pinched`, a `Pinch` with the factor they scaled by, all multiplied together, and the point they centre on in the pane's pixels. `examples/canvas.rs` zooms on a pinch.
 
 ### Changed
 

@@ -39,10 +39,12 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use xkbcommon::xkb;
 
+mod pinch;
 mod selection;
 mod surfaces;
 mod text_input;
 
+use pinch::Pinches;
 use selection::Selections;
 use surfaces::Surfaces;
 use text_input::TextInput;
@@ -102,6 +104,7 @@ pub(crate) struct Window {
     mods: Mods,
     pointer: Option<ThemedPointer>,
     held: Held,
+    pinches: Pinches,
 
     /// The pointer's shape, set again each time the pointer enters.
     cursor: Cursor,
@@ -149,6 +152,7 @@ impl Window {
 
         let selections = Selections::bind(&globals, &queue);
         let text_input = TextInput::bind(&globals, &queue);
+        let pinches = Pinches::bind(&globals, &queue);
         let gl = Gl::new(&connection)?;
         let surfaces = Surfaces::new(subcompositor, viewporter);
         Ok(Window {
@@ -175,6 +179,7 @@ impl Window {
             mods: Mods::default(),
             pointer: None,
             held: Held::default(),
+            pinches,
             cursor: Cursor::Default,
             selections,
             text_input,
@@ -816,6 +821,9 @@ impl SeatHandler for Window {
                     ThemeSpec::System,
                 )
                 .ok();
+            if let Some(pointer) = &self.pointer {
+                self.pinches.add_pointer(queue, pointer.pointer());
+            }
         }
     }
 
@@ -832,6 +840,7 @@ impl SeatHandler for Window {
             keyboard.release();
         }
         if capability == Capability::Pointer {
+            self.pinches.remove_pointer();
             self.pointer = None;
         }
     }

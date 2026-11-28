@@ -184,12 +184,26 @@ pub struct Signal {
     /// Wheel travel in notches in this frame, across and down.
     pub scrolled: (f64, f64),
 
+    /// The touchpad pinches of this frame, on a box that shows an
+    /// app-drawn pane.
+    pub pinched: Option<Pinch>,
+
     /// The pointer in pixels inside the box, while hovered or held.
     pub at: Option<(f64, f64)>,
     pub focused: bool,
 
     /// Enter or Space while focused.
     pub activated: bool,
+}
+
+/// The touchpad pinches of one frame.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Pinch {
+    /// The factor the pinches scaled by, all multiplied together.
+    pub scale: f64,
+
+    /// The point the last pinch centred on, in pixels inside the box.
+    pub at: (f64, f64),
 }
 
 /// What a `rows` box built.

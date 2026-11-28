@@ -34,7 +34,7 @@ fn main() {
     let mut pan = (0.0, 0.0);
     let mut zoom = 1.0;
     app.run(|ui| {
-        ui.set_title("canvas: drag to pan, wheel to zoom, double click to reset");
+        ui.set_title("canvas: drag to pan, wheel or pinch to zoom, double click to reset");
         let spec = Spec {
             width: Length::Fill(1),
             height: Length::Fill(1),
@@ -49,11 +49,13 @@ fn main() {
             }
             pan.0 -= signal.dragged.0 / zoom;
             pan.1 -= signal.dragged.1 / zoom;
-            if let Some((x, y)) = signal.at
-                && signal.scrolled.1 != 0.0
-            {
+            let wheel = (signal.at)
+                .filter(|_| signal.scrolled.1 != 0.0)
+                .map(|at| (1.25f64.powf(-signal.scrolled.1), at));
+            let pinch = (signal.pinched).map(|pinch| (pinch.scale, pinch.at));
+            if let Some((factor, (x, y))) = pinch.or(wheel) {
                 let under = (pan.0 + x / zoom, pan.1 + y / zoom);
-                zoom = (zoom * 1.25f64.powf(-signal.scrolled.1)).clamp(0.25, 16.0);
+                zoom = (zoom * factor).clamp(0.25, 16.0);
                 pan = (under.0 - x / zoom, under.1 - y / zoom);
             }
 

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::{Id, Layer, Node, Signal, Tree};
+use super::{Id, Layer, Node, Pinch, Signal, Tree};
 use crate::grid::Rect;
 use crate::input::{Button, Chord, Cursor, Event, Key, KeyEvent, Mods};
 
@@ -18,6 +18,9 @@ struct Hits {
     activated: bool,
     dragged: (f64, f64),
     scrolled: (f64, f64),
+
+    /// The pinches, with `at` in the window's pixels.
+    pinched: Option<Pinch>,
 }
 
 /// A key press or a piece of text meant for the focused box.
@@ -161,6 +164,18 @@ impl Route {
                         let hits = self.hits.entry(target).or_default();
                         hits.scrolled.0 += columns;
                         hits.scrolled.1 += rows;
+                    }
+                }
+                Event::Pinch { at, scale } => {
+                    self.move_to(*at);
+                    let target = tree.hit(*at, |node| node.surface.is_some());
+                    if target != Id::NONE {
+                        let pinched = &mut self.hits.entry(target).or_default().pinched;
+                        let before = pinched.map_or(1.0, |pinch| pinch.scale);
+                        *pinched = Some(Pinch {
+                            scale: before * scale,
+                            at: *at,
+                        });
                     }
                 }
                 Event::PointerLeft => self.pointer = None,
@@ -322,6 +337,10 @@ impl Route {
             middle_clicked: hits.middle_clicked,
             dragged: hits.dragged,
             scrolled: hits.scrolled,
+            pinched: (hits.pinched).map(|pinch| Pinch {
+                at: (pinch.at.0 - rect.x as f64, pinch.at.1 - rect.y as f64),
+                ..pinch
+            }),
             at,
             focused: self.focus == id,
             activated: hits.activated,
@@ -809,6 +828,28 @@ mod tests {
         assert_eq!(frames[1].signal_of("list").scrolled, (0.0, 1.0));
         assert!(frames[1].signal_of("item").hovered);
         assert_eq!(frames[1].signal_of("item").scrolled, (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_pinch_reaches_no_box_that_does_not_show_an_app_drawn_pane() {
+        let pinch = Event::Pinch {
+            at: (50.0, 10.0),
+            scale: 2.0,
+        };
+        let frames = frames(WINDOW, vec![(0, vec![]), (10, vec![pinch])], |ui| {
+            let id = ui.id("list");
+            ui.leaf(Spec {
+                id,
+                width: Length::Px(200),
+                height: Length::Px(100),
+                scroll: true,
+                click: true,
+                text: "list",
+                ..Spec::default()
+            });
+        });
+        assert_eq!(frames[1].signal_of("list").pinched, None);
+        assert!(frames[1].signal_of("list").hovered);
     }
 
     #[test]
