@@ -55,9 +55,8 @@ pub struct App {
     ping: Ping,
     settings: Settings,
     theme: Theme,
-    fonts: Fonts,
 
-    /// The scale `fonts` were loaded at, in 120ths, or `None` when the
+    /// The scale the `Ui`'s fonts were loaded at, in 120ths, or `None` when the
     /// settings changed since.
     fonts_scale: Option<u32>,
     ui: Ui,
@@ -79,6 +78,7 @@ impl App {
         let scale = window.scale();
         let fonts = load_fonts(&settings, scale).ok_or(Error::NoFont)?;
         let mut ui = Ui::new();
+        ui.set_fonts(fonts);
         ui.set_waker(Waker(ping.clone()));
         ui.set_picker_memory(Memory::path());
         ui.set_palette(theme.palette.clone());
@@ -90,7 +90,6 @@ impl App {
             ping,
             settings,
             theme,
-            fonts,
             fonts_scale: Some(scale),
             ui,
             start: Instant::now(),
@@ -164,7 +163,7 @@ impl App {
             let input = FrameInput {
                 window: size,
                 scale: self.window.scale(),
-                metrics: metrics(&self.fonts),
+                metrics: metrics(self.ui.fonts()),
                 now_ms: now,
                 events: self.window.take_events(),
                 clipboard: self.window.clipboard(),
@@ -208,7 +207,7 @@ impl App {
         for load in self.ui.images().take_loaded() {
             painter.upload_image(load.id, load.width, load.height, &load.pixels);
         }
-        painter.paint(scene, size, &mut self.fonts);
+        painter.paint(scene, size, self.ui.fonts());
 
         // after the paint, as an image whose last handle dropped
         // during the build can still be in this frame's scene
@@ -245,7 +244,7 @@ impl App {
     fn reload_fonts(&mut self, painter: &mut Painter) {
         let scale = self.window.scale();
         if let Some(fonts) = load_fonts(&self.settings, scale) {
-            self.fonts = fonts;
+            self.ui.set_fonts(fonts);
             painter.reset_glyphs();
         }
         self.fonts_scale = Some(scale);

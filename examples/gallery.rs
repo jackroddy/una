@@ -8,8 +8,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use una::{
-    Answer, Buffer, CellRect, Choice, Event, Format, Length, MenuEntry, PanePart, PaneTree, Rgba,
-    Signal, Spec, Style, Surface, Ui, Waker,
+    Answer, Buffer, CellRect, Choice, Event, Face, Format, Length, MenuEntry, PanePart, PaneTree,
+    Point, Rgba, Signal, Spec, Style, Surface, Ui, Waker,
 };
 
 const ROWS: usize = 100_000;
@@ -109,7 +109,7 @@ impl Gallery {
 
     fn frame(&mut self, ui: &mut Ui) {
         self.events.record(ui.events());
-        self.figure.receive();
+        self.figure.receive(ui);
         let mut actions = Vec::new();
         for (title, chord, action) in COMMANDS {
             if ui.command(title, Some(chord)) {
@@ -473,9 +473,18 @@ impl Figure {
         }
     }
 
-    /// Presents the newest buffer the worker drew.
-    fn receive(&mut self) {
-        if let Some((job, buffer)) = self.drawn.try_iter().last() {
+    /// Presents the newest buffer the worker drew, with the scheme and
+    /// the zoom written in its corner.
+    fn receive(&mut self, ui: &mut Ui) {
+        if let Some((job, mut buffer)) = self.drawn.try_iter().last() {
+            let caption = format!("{} ×{:.3}", SCHEMES[job.scheme].0, job.view.zoom);
+            let margin = ui.text_size(&caption, Face::Chrome).height / 2;
+            let at = Point {
+                x: margin,
+                y: margin,
+            };
+            let color = ui.palette().foreground;
+            ui.draw_text(&mut buffer, at, Face::Chrome, color, &caption);
             self.surface.present(buffer);
             self.shown = Some(job);
         }

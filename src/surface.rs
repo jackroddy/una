@@ -7,6 +7,8 @@ use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
 use crate::grid::Rect;
+use crate::text::Glyph;
+use crate::theme::Rgba;
 use crate::ui::Signal;
 
 /// A scale of 1, in 120ths.
@@ -101,6 +103,38 @@ impl Buffer {
             Format::Rgba => Format::Bgra,
             Format::Bgra => Format::Rgba,
         };
+    }
+
+    /// Blends `color` over the buffer by `glyph`'s coverage, with the
+    /// glyph's cell at `x`, `y`, and leaves out what falls off the buffer.
+    pub(crate) fn blend_glyph(&mut self, x: i32, y: i32, glyph: &Glyph, color: Rgba) {
+        let (left, top) = (x + glyph.left, y + glyph.top);
+        let columns = left.max(0)..(left + glyph.width as i32).min(self.width as i32);
+        let rows = top.max(0)..(top + glyph.height as i32).min(self.height as i32);
+        let order = match self.format {
+            Format::Rgba => [0, 1, 2],
+            Format::Bgra => [2, 1, 0],
+        };
+        let stride = self.stride();
+        let pixels = self.memory.bytes();
+        for row in rows {
+            let mask = (row - top) as usize * glyph.width as usize;
+            for column in columns.clone() {
+                let coverage = glyph.coverage[mask + (column - left) as usize];
+                if coverage == 0 {
+                    continue;
+                }
+                let alpha = color[3] * coverage as f32 / 255.0;
+                let at = row as usize * stride + column as usize * 4;
+                let pixel = &mut pixels[at..at + 4];
+                for (channel, byte) in order.into_iter().enumerate() {
+                    pixel[byte] = (color[channel] * alpha * 255.0
+                        + pixel[byte] as f32 * (1.0 - alpha))
+                        .round() as u8;
+                }
+                pixel[3] = (alpha * 255.0 + pixel[3] as f32 * (1.0 - alpha)).round() as u8;
+            }
+        }
     }
 
     pub(crate) fn into_memory(self) -> Memory {
@@ -636,5 +670,62 @@ mod tests {
         drop(surface);
         assert!(take_dropped().contains(&number));
         assert!(!take_dropped().contains(&number));
+    }
+
+    /// A buffer of `width` by 1 pixels, each blue at half alpha.
+    fn half_blue(width: u32, format: Format) -> Buffer {
+        let mut buffer = Buffer::new(width, 1, format);
+        let pixel = match format {
+            Format::Rgba => [0, 0, 128, 128],
+            Format::Bgra => [128, 0, 0, 128],
+        };
+        for chunk in buffer.pixels().as_chunks_mut::<4>().0 {
+            *chunk = pixel;
+        }
+        buffer
+    }
+
+    /// A mask one pixel high of `coverage`, placed `left` pixels into its cell.
+    fn mask(left: i32, coverage: &[u8]) -> Glyph {
+        Glyph {
+            width: coverage.len() as u32,
+            height: 1,
+            left,
+            top: 0,
+            coverage: coverage.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_glyph_blends_its_colour_over_the_pixels_by_its_coverage_in_either_format() {
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let mut buffer = half_blue(3, Format::Rgba);
+        buffer.blend_glyph(0, 0, &mask(0, &[255, 0, 51]), red);
+        assert_eq!(
+            buffer.pixels(),
+            [255, 0, 0, 255, 0, 0, 128, 128, 51, 0, 102, 153]
+        );
+        let mut buffer = half_blue(3, Format::Bgra);
+        buffer.blend_glyph(0, 0, &mask(0, &[255, 0, 51]), red);
+        assert_eq!(
+            buffer.pixels(),
+            [0, 0, 255, 255, 128, 0, 0, 128, 102, 0, 51, 153]
+        );
+    }
+
+    #[test]
+    fn a_glyph_over_the_buffers_edges_draws_only_the_pixels_inside() {
+        let white = [1.0; 4];
+        let mut buffer = half_blue(2, Format::Rgba);
+        buffer.blend_glyph(-2, 0, &mask(1, &[255, 255, 255, 255]), white);
+        assert_eq!(buffer.pixels(), [255; 8]);
+        let mut buffer = half_blue(2, Format::Rgba);
+        buffer.blend_glyph(1, 0, &mask(0, &[255, 255, 255]), white);
+        assert_eq!(buffer.pixels(), [0, 0, 128, 128, 255, 255, 255, 255]);
+        let mut buffer = half_blue(2, Format::Rgba);
+        buffer.blend_glyph(0, -1, &mask(0, &[255, 255]), white);
+        buffer.blend_glyph(0, 1, &mask(0, &[255, 255]), white);
+        buffer.blend_glyph(5, 0, &mask(0, &[255, 255]), white);
+        assert_eq!(buffer.pixels(), [0, 0, 128, 128, 0, 0, 128, 128]);
     }
 }

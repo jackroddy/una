@@ -10,6 +10,7 @@ use crate::grid::{Point, Rect, Size};
 use crate::image::{Image, Images};
 use crate::input::{Chord, Cursor, Event, KeyEvent, Modifier, Mods};
 use crate::scene::{Face, ImageId, Scene};
+use crate::text::Fonts;
 use crate::theme::{Palette, Rgba, mix};
 
 mod bar;
@@ -552,6 +553,9 @@ pub struct Ui {
     /// `None` to remember nothing past the picker.
     picker_memory: Option<PathBuf>,
     picking: Option<pick::Picking>,
+
+    /// The fonts the window draws with, or `None` until `App` gives them.
+    fonts: Option<Fonts>,
 }
 
 impl Default for Ui {
@@ -604,6 +608,7 @@ impl Ui {
             waker: None,
             picker_memory: None,
             picking: None,
+            fonts: None,
         }
     }
 
@@ -1069,6 +1074,19 @@ impl Ui {
 
     pub fn take_requests(&mut self) -> Requests {
         std::mem::take(&mut self.requests)
+    }
+
+    pub(crate) fn set_fonts(&mut self, fonts: Fonts) {
+        self.fonts = Some(fonts);
+    }
+
+    /// The fonts `App` gave.
+    ///
+    /// # Panics
+    ///
+    /// When no fonts were given.
+    pub(crate) fn fonts(&mut self) -> &mut Fonts {
+        (self.fonts.as_mut()).expect("App gives the Ui its fonts before the first frame")
     }
 
     pub(crate) fn set_waker(&mut self, waker: Waker) {

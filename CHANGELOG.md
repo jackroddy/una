@@ -86,6 +86,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Ui::typing`, whether the focused box takes typed text, as a field, an editor, a number box being typed in or the palette's filter field does, and `Ui::overlay_open`, whether a menu, dialog, colour picker, palette, file picker or other box on `Layer::Popup` or `Layer::Modal` is open. Both answer from the last build, the one this build's keys were routed by.
 - `Ui::tooltip_part`, a tooltip for a part of a box. It takes a rectangle in pixels inside the box and a key, and the tooltip shows below that part while the pointer rests on it. `examples/timebar.rs` names the ten seconds under the pointer.
 - `Ui::spinner`, a box one cell wide that shows the app is busy. A braille dot circles its cell once a second while the app builds it. It asks for a paint each tenth of a second through `Requests::paint_at`, a paint at a set time that builds nothing while the window is hidden. The gallery shows one in its top bar while the figure is drawn.
+- `Ui::draw_text`, which draws a string into a `Buffer` in una's font and a `Face`, in a colour, at a pixel position. It draws on whole pixels and never scales the text. It blends over what the buffer holds in either `Format`, leaves out what falls off the buffer, and returns the width in pixels. `Ui::text_size` gives the width and height first, for layout. The gallery writes the colour scheme and the zoom in the corner of its figure.
 
 ### Changed
 
