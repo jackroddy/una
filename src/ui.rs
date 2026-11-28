@@ -17,6 +17,7 @@ mod chrome;
 mod color;
 mod command;
 mod draw;
+mod editor;
 mod field;
 mod layout;
 mod number;

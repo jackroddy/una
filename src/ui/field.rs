@@ -1,10 +1,12 @@
 use std::ops::Range;
 
+use super::editor::{self, Wrap};
 use super::route::Typed;
 use super::{Id, Length, Look, Signal, Spec, Ui};
 use crate::grid::{Point, Rect};
 use crate::input::{Cursor, Key, KeyEvent};
 use crate::text::{char_columns, columns};
+use crate::theme::Rgba;
 
 /// What a `field` did in this frame.
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
@@ -22,9 +24,9 @@ pub struct FieldSignal {
 /// The caret and the other end of the selection, as byte offsets into
 /// the text.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-struct Selection {
-    anchor: usize,
-    caret: usize,
+pub(super) struct Selection {
+    pub(super) anchor: usize,
+    pub(super) caret: usize,
 }
 
 impl Selection {
@@ -35,7 +37,7 @@ impl Selection {
         }
     }
 
-    fn range(self) -> Range<usize> {
+    pub(super) fn range(self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
 
@@ -60,27 +62,31 @@ impl Selection {
     }
 }
 
-/// A field's state from frame to frame.
+/// A field's or an editor's state from frame to frame.
 #[derive(Clone, Copy, Default)]
-struct FieldState {
-    selection: Selection,
+pub(super) struct FieldState {
+    pub(super) selection: Selection,
 
-    /// The first column of the text in view.
-    scroll: usize,
+    /// The first column of a field's text in view.
+    pub(super) scroll: usize,
 
-    /// The left button was held on the field.
-    held: bool,
+    /// The left button was held on the box.
+    pub(super) held: bool,
+
+    /// The column Up and Down keep to in an editor, from the first of a
+    /// run of them.
+    pub(super) goal: Option<usize>,
 }
 
 /// What the keys pressed on a field did, besides moving its caret.
 #[derive(Default)]
-struct Keyed {
-    changed: bool,
+pub(super) struct Keyed {
+    pub(super) changed: bool,
 
     /// Text Ctrl+C or Ctrl+X took for the clipboard.
-    copied: Option<String>,
-    submitted: bool,
-    cancelled: bool,
+    pub(super) copied: Option<String>,
+    pub(super) submitted: bool,
+    pub(super) cancelled: bool,
 }
 
 /// The boundary one column step after `i`: past the next character and
@@ -92,7 +98,7 @@ fn next(text: &str, i: usize) -> usize {
 }
 
 /// The boundary one column step before `i`.
-fn previous(text: &str, i: usize) -> usize {
+pub(super) fn previous(text: &str, i: usize) -> usize {
     (text[..i].char_indices().rev())
         .find(|&(_, character)| char_columns(character) > 0)
         .map_or(0, |(j, _)| j)
@@ -130,7 +136,7 @@ fn run_around(text: &str, i: usize) -> Selection {
 }
 
 /// The boundary nearest `column`, a distance in cells from the text's start.
-fn nearest(text: &str, column: f64) -> usize {
+pub(super) fn nearest(text: &str, column: f64) -> usize {
     let mut start = 0.0;
     for (i, character) in text.char_indices() {
         let width = char_columns(character) as f64;
@@ -144,7 +150,7 @@ fn nearest(text: &str, column: f64) -> usize {
 
 /// The start of the character drawn over `column`, or the text's end
 /// past its last.
-fn under(text: &str, column: f64) -> usize {
+pub(super) fn under(text: &str, column: f64) -> usize {
     let mut start = 0.0;
     for (i, character) in text.char_indices() {
         let width = char_columns(character) as f64;
@@ -182,7 +188,7 @@ pub(super) fn one_line(text: &str) -> String {
 }
 
 /// Puts `typed` in place of the selection, and returns whether the text changed.
-fn insert(text: &mut String, selection: &mut Selection, typed: &str) -> bool {
+pub(super) fn insert(text: &mut String, selection: &mut Selection, typed: &str) -> bool {
     let range = selection.range();
     let changed = !range.is_empty() || !typed.is_empty();
     text.replace_range(range.clone(), typed);
@@ -192,7 +198,7 @@ fn insert(text: &mut String, selection: &mut Selection, typed: &str) -> bool {
 
 /// Applies one key press to `text` and its selection. `clipboard` is what
 /// Ctrl+V pastes.
-fn press(
+pub(super) fn press(
     text: &mut String,
     selection: &mut Selection,
     key: &KeyEvent,
@@ -304,20 +310,17 @@ impl Ui {
     /// while it is empty.
     pub fn field(&mut self, id: Id, text: &mut String, hint: &str) -> FieldSignal {
         let id = if self.disabled { Id::NONE } else { id };
-        let state = self.state::<FieldState>(id);
-        let (selection, keyed) = self.edit_field(id, text, state);
+        let mut state = self.state::<FieldState>(id);
+        let keyed = self.edit_field(id, text, &mut state, None);
         let side = self.style.px(self, self.style.padding);
         let cell = self.metrics.cell(self.style.face);
         let room = (self.rect(id)).map_or(0, |rect| {
             ((rect.width - 2 * side) / cell.width.max(1)).max(0) as usize
         });
         let composing = self.composing(id).unwrap_or_default();
-        let view = view(text, selection, composing, state.scroll, room);
-        let state = FieldState {
-            selection,
-            scroll: view.scroll,
-            held: self.signal(id).held,
-        };
+        let view = view(text, state.selection, composing, state.scroll, room);
+        state.scroll = view.scroll;
+        state.held = self.signal(id).held;
         self.set_state(id, state);
         let signal = self.field_boxes(id, &view, hint);
         FieldSignal {
@@ -328,62 +331,120 @@ impl Ui {
         }
     }
 
-    /// Applies what was typed and pressed on the field with this id, and
-    /// returns its new selection.
-    fn edit_field(&mut self, id: Id, text: &mut String, state: FieldState) -> (Selection, Keyed) {
+    /// Applies what was typed and pressed on the box with this id to
+    /// `text` and to the selection in `state`. `wrap` is how an editor's
+    /// text is wrapped and scrolled, and `None` for a one-line field.
+    pub(super) fn edit_field(
+        &mut self,
+        id: Id,
+        text: &mut String,
+        state: &mut FieldState,
+        wrap: Option<Wrap>,
+    ) -> Keyed {
         let shown_selection = state.selection.within(text);
-        let mut selection = shown_selection;
+        state.selection = shown_selection;
         let mut keyed = Keyed::default();
         if id == Id::NONE {
-            return (selection, keyed);
+            return keyed;
         }
+        let clean = if wrap.is_some() {
+            editor::many_lines
+        } else {
+            one_line
+        };
         for typed in self.take_typed(id) {
             match typed {
                 Typed::Key(key) => {
                     let clipboard = self.clipboard.as_deref();
-                    press(text, &mut selection, &key, clipboard, &mut keyed);
+                    match wrap {
+                        Some(wrap) => {
+                            editor::press(text, state, &key, clipboard, &mut keyed, wrap.columns);
+                        }
+                        None => press(text, &mut state.selection, &key, clipboard, &mut keyed),
+                    }
                 }
                 Typed::Text(typed) if !typed.is_empty() => {
-                    keyed.changed |= insert(text, &mut selection, &one_line(&typed));
+                    state.goal = None;
+                    keyed.changed |= insert(text, &mut state.selection, &clean(&typed));
                 }
                 Typed::Text(_) => {}
             }
         }
 
         let signal = self.signal(id);
-        let side = self.style.px(self, self.style.padding);
-        let cell_width = self.metrics.cell(self.style.face).width.max(1) as f64;
-        let column = |at: (f64, f64)| (at.0 - side as f64) / cell_width + state.scroll as f64;
+        let pad = self.field_pad();
+        let cell = self.metrics.cell(self.style.face);
+        let scroll = state.scroll as f64;
+        let place = |text: &str, at: (f64, f64), pick: fn(&str, f64) -> usize| {
+            let column = (at.0 - pad[0] as f64) / cell.width.max(1) as f64;
+            match wrap {
+                None => pick(text, column + scroll),
+                Some(wrap) => {
+                    let row = (at.1 - pad[1] as f64) / cell.height.max(1) as f64;
+                    editor::at_point(text, wrap, row, column, pick)
+                }
+            }
+        };
+        let keyed_selection = state.selection;
+        let selection = &mut state.selection;
         if let Some(at) = signal.at {
             if signal.pressed {
-                selection.caret = nearest(text, column(at));
+                selection.caret = place(text, at, nearest);
                 if !self.mods().shift {
                     selection.anchor = selection.caret;
                 }
             }
             if (signal.held || state.held) && signal.dragged != (0.0, 0.0) {
-                selection.caret = nearest(text, column(at));
+                selection.caret = place(text, at, nearest);
             }
             if signal.double_clicked {
-                selection = run_around(text, under(text, column(at)));
+                *selection = run_around(text, place(text, at, under));
             }
             if signal.middle_clicked {
-                selection = Selection::at(nearest(text, column(at)));
+                *selection = Selection::at(place(text, at, nearest));
                 if let Some(primary) = self.primary.as_deref() {
-                    keyed.changed |= insert(text, &mut selection, &one_line(primary));
+                    keyed.changed |= insert(text, selection, &clean(primary));
                 }
                 self.focus(id);
             }
+        }
+        if state.selection != keyed_selection {
+            state.goal = None;
         }
 
         if let Some(copied) = &keyed.copied {
             self.set_clipboard(copied);
         }
+        let selection = state.selection;
         let released = state.held && !signal.held;
         if !signal.held && !selection.is_empty() && (selection != shown_selection || released) {
             self.set_primary(&text[selection.range()]);
         }
-        (selection, keyed)
+        keyed
+    }
+
+    /// The padding inside a field: the style's padding at the sides, and
+    /// the rest of a row above and below a line of text.
+    pub(super) fn field_pad(&self) -> [i32; 4] {
+        let style = self.style;
+        let cell = self.metrics.cell(style.face);
+        let side = style.px(self, style.padding);
+        let spare = (style.px(self, style.row) - cell.height).max(0);
+        [side, spare / 2, side, spare - spare / 2]
+    }
+
+    /// The look of a field's box, and the colour of its text.
+    pub(super) fn field_look(&self) -> (Look, Rgba) {
+        let plain = if self.disabled {
+            self.style.disabled
+        } else {
+            self.style.plain
+        };
+        let look = Look {
+            border: Some(self.palette.border),
+            ..plain
+        };
+        (look, plain.text.unwrap_or(self.palette.foreground))
     }
 
     /// Builds the boxes of the field with this id showing `view`, and asks
@@ -391,31 +452,21 @@ impl Ui {
     fn field_boxes(&mut self, id: Id, view: &View, hint: &str) -> Signal {
         let style = self.style;
         let cell = self.metrics.cell(style.face);
-        let side = style.px(self, style.padding);
-        let spare = (style.px(self, style.row) - cell.height).max(0);
-        let pad = [side, spare / 2, side, spare - spare / 2];
+        let pad = self.field_pad();
+        let spare = pad[1] + pad[3];
         let line = self.line();
         let x = |column: usize| (column as i32 - view.scroll as i32) * cell.width;
         let focused = id != Id::NONE && self.route.focus == id;
         if focused && let Some(rect) = self.rect(id) {
             self.requests.text_input = Some(Rect {
-                x: rect.x + side + x(view.caret),
+                x: rect.x + pad[0] + x(view.caret),
                 y: rect.y + pad[1],
                 width: line,
                 height: cell.height,
             });
         }
 
-        let plain = if self.disabled {
-            style.disabled
-        } else {
-            style.plain
-        };
-        let look = Look {
-            border: Some(self.palette.border),
-            ..plain
-        };
-        let text_color = plain.text.unwrap_or(self.palette.foreground);
+        let (look, text_color) = self.field_look();
         let (shown, shown_color) = if view.shown.is_empty() {
             (hint, style.disabled.text.unwrap_or(self.palette.muted))
         } else {

@@ -3,7 +3,7 @@ use crate::grid::Point;
 use crate::panes::Axis;
 
 /// How many cells, or rows, one notch of the wheel moves.
-const NOTCH: f64 = 3.0;
+pub(super) const NOTCH: f64 = 3.0;
 
 /// How far a `scroll` box's content is moved up, in pixels.
 #[derive(Clone, Copy, Default)]

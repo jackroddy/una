@@ -266,6 +266,7 @@ struct Widgets {
     name: String,
     width: f64,
     color: Rgba,
+    notes: String,
     selected: usize,
     opened: Option<usize>,
 }
@@ -293,6 +294,15 @@ impl Widgets {
                     ui.label("Fill");
                     ui.space(Length::Cells(1));
                     ui.color(ui.id("fill"), &mut self.color);
+                });
+                ui.label("Notes");
+                let notes = Spec {
+                    width: Length::Fill(1),
+                    height: Length::Cells(5),
+                    ..Spec::default()
+                };
+                ui.group(notes, |ui| {
+                    ui.editor(ui.id("notes"), &mut self.notes);
                 });
                 let opened = match self.opened {
                     Some(row) => format!("opened row {row}"),
