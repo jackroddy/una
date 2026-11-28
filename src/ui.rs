@@ -567,8 +567,9 @@ pub struct Ui {
     /// The index in `groups` of the group being built.
     group: Option<usize>,
 
-    /// The build read `Ui::palette_query` inside the group the palette shows.
-    query_read: Cell<bool>,
+    /// The number of palette rows declared when the build first read
+    /// `Ui::palette_query` inside the group the palette shows.
+    query_read: Cell<Option<usize>>,
 
     /// The boxes this build has called `Ui::take_keys` for.
     key_takers: HashSet<Id>,
@@ -652,7 +653,7 @@ impl Ui {
             groups: Vec::new(),
             completions: Vec::new(),
             group: None,
-            query_read: Cell::new(false),
+            query_read: Cell::new(None),
             key_takers: HashSet::new(),
             tab_takers: HashSet::new(),
             drop_takers: HashSet::new(),
@@ -722,7 +723,7 @@ impl Ui {
         self.groups.clear();
         self.completions.clear();
         self.group = None;
-        self.query_read.set(false);
+        self.query_read.set(None);
         self.key_takers.clear();
         self.tab_takers.clear();
         self.drop_takers.clear();

@@ -17,6 +17,16 @@ const PALETTE_COLUMNS: i32 = 40;
 /// The most rows the palette shows at once.
 const PALETTE_ROWS: usize = 10;
 
+/// The id of the palette's box.
+fn palette_box() -> Id {
+    Id(hash(0, "##command palette").max(1))
+}
+
+/// The id of the palette's field.
+fn palette_field() -> Id {
+    Id(hash(palette_box().0, "##filter").max(1))
+}
+
 /// A command one build declared.
 pub(super) struct Command {
     pub id: String,
@@ -83,6 +93,10 @@ pub(super) struct CommandPalette {
 
     /// The titles of the open groups, outermost first.
     path: Vec<String>,
+
+    /// The build that put text in the field. The build after it selects
+    /// the first command declared from that text.
+    filled: Option<u64>,
 
     /// The focus before the palette opened, given back when it closes.
     return_focus: Id,
@@ -165,7 +179,9 @@ impl Ui {
         if open.path.is_empty() || !self.group_is(self.group, &open.path) {
             return None;
         }
-        self.query_read.set(true);
+        if self.query_read.get().is_none() {
+            self.query_read.set(Some(self.declared()));
+        }
         Some(&open.filter)
     }
 
@@ -178,6 +194,7 @@ impl Ui {
             filter: String::new(),
             selected: 0,
             path: Vec::new(),
+            filled: None,
             return_focus: self.route.focus,
         });
     }
@@ -219,7 +236,7 @@ impl Ui {
     /// commands and completions declared in `group`, in the order they were
     /// declared, that hold `filter` in their title in any case.
     fn palette_rows(&self, group: Option<usize>, filter: &str) -> Vec<(Chosen, String)> {
-        let filter = if self.query_read.get() {
+        let filter = if self.query_read.get().is_some() {
             String::new()
         } else {
             filter.to_lowercase()
@@ -265,7 +282,7 @@ impl Ui {
         let Some(mut open) = self.command_palette.take() else {
             return;
         };
-        let id = Id(hash(0, "##command palette").max(1));
+        let id = palette_box();
         let pressed_outside = (self.events.iter()).any(|event| match event {
             Event::PointerButton {
                 pressed: true, at, ..
@@ -319,7 +336,7 @@ impl Ui {
     /// The palette's path of groups, field and rows, inside the palette's
     /// box with this id.
     fn palette_body(&mut self, id: Id, style: &Style, open: &mut CommandPalette) -> Picked {
-        let field = Id(hash(id.0, "##filter").max(1));
+        let field = palette_field();
         let rows_id = Id(hash(id.0, "##rows").max(1));
         self.route.focus = field;
         let moves = self.take_moves(field);
@@ -342,6 +359,11 @@ impl Ui {
             open.selected = (rows.iter())
                 .position(|(chosen, _)| *chosen == came_from)
                 .unwrap_or(0);
+            self.scroll_to(rows_id, open.selected);
+        }
+        if open.filled.is_some_and(|build| build < self.builds) {
+            open.filled = None;
+            open.selected = self.first_from_query(&rows).unwrap_or(0);
             self.scroll_to(rows_id, open.selected);
         }
         let mut moved = false;
@@ -400,16 +422,31 @@ impl Ui {
                 open.filter.clear();
                 open.selected = 0;
             }
-            Some(Chosen::Complete(query)) => {
-                let state = self.state::<FieldState>(field);
-                let selection = Selection::at(query.len());
-                self.set_state(field, FieldState { selection, ..state });
-                open.filter = query;
-                open.selected = 0;
-            }
+            Some(Chosen::Complete(query)) => self.fill_palette(open, query),
             None => {}
         }
         picked
+    }
+
+    /// Puts `text` in the palette's field with the caret at its end.
+    fn fill_palette(&mut self, open: &mut CommandPalette, text: String) {
+        let field = palette_field();
+        let state = self.state::<FieldState>(field);
+        let selection = Selection::at(text.len());
+        self.set_state(field, FieldState { selection, ..state });
+        open.filter = text;
+        open.selected = 0;
+        open.filled = Some(self.builds);
+    }
+
+    /// The index in `rows` of the first command declared after the app
+    /// read `Ui::palette_query`.
+    fn first_from_query(&self, rows: &[(Chosen, String)]) -> Option<usize> {
+        let read = self.query_read.get()?;
+        let from_query = |id: &str| {
+            (self.commands.iter()).any(|command| command.id == id && command.declared >= read)
+        };
+        (rows.iter()).position(|(chosen, _)| matches!(chosen, Chosen::Run(id) if from_query(id)))
     }
 
     /// The Up and Down presses meant for the box with this id, if it has
@@ -1113,6 +1150,61 @@ mod tests {
         assert!(frames[3].shows("Open "));
         assert!(frames[3].shows("src"));
         assert_eq!(queries.last().unwrap(), "");
+    }
+
+    /// The commands run over `steps` in an app with a group `Name` that
+    /// declares a command before it reads the query and completes the
+    /// query to two names. With `set`, it declares a command from the
+    /// query after it reads it. The palette is opened in the second frame,
+    /// the group in the third, and "a" is typed in the fourth.
+    fn names(steps: Vec<(u64, Vec<Event>)>, set: bool) -> Vec<String> {
+        let mut runs = Vec::new();
+        let mut all = vec![
+            (0, vec![]),
+            (1, vec![chord("ctrl+shift+p")]),
+            (2, vec![press(Key::Enter)]),
+            (3, vec![Event::Text("a".into())]),
+        ];
+        all.extend(steps);
+        frames(WINDOW, all, |ui| {
+            ui.command_group("Name", |ui| {
+                if ui.command("name.clear", "Clear the name", None) {
+                    runs.push("cleared".to_string());
+                }
+                let Some(query) = ui.palette_query().map(str::to_string) else {
+                    return;
+                };
+                if set && ui.command("name.set", &format!("Name it {query}"), None) {
+                    runs.push(query.clone());
+                }
+                for name in ["Alan", "Ada"] {
+                    if name != query {
+                        ui.completion(name, name);
+                    }
+                }
+            });
+        });
+        runs
+    }
+
+    #[test]
+    fn a_completion_selects_the_first_command_declared_after_the_query_was_read() {
+        let steps = vec![
+            (4, vec![press(Key::Down), press(Key::Down)]),
+            (5, vec![press(Key::Tab)]),
+            (6, vec![press(Key::Enter)]),
+        ];
+        assert_eq!(names(steps, true), ["Alan"]);
+    }
+
+    #[test]
+    fn a_completion_selects_the_first_row_when_no_command_is_declared_after_the_query_was_read() {
+        let steps = vec![
+            (4, vec![press(Key::Down)]),
+            (5, vec![press(Key::Tab)]),
+            (6, vec![press(Key::Enter)]),
+        ];
+        assert_eq!(names(steps, false), ["cleared"]);
     }
 
     #[test]
