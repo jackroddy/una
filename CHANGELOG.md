@@ -91,6 +91,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - A chord names the plus key as `plus`, as in `ctrl+plus`, and `Chord` writes it that way. The key reaches una unshifted, so Shift with `=` on a US layout matches `shift+=` and `plus` matches only the keypad's plus.
 - The menu's `Entry` is now `MenuEntry`, and `Entry` names a folder's entry.
 - `App` builds a frame for a window the compositor hides. When a wake, a timer, input or a close request asks for a frame and the last frame callback has been out for 100 milliseconds, `App` runs the app's closure and acts on its requests, `close` and `wake_at` among them. It paints nothing until the callback arrives, and then builds the frame again and paints it. When an app asks for another frame at once, `App` waits for the callback to build it.
+- A key with no Ctrl, Alt or Super goes to a focused box that calls `Ui::take_keys`, such as a menu, a dropdown's menu, a dialog or a colour picker's popup, before a command bound to the key. A chord with Ctrl, Alt or Super still runs its command.
 
 ## [0.1.0] - 2026-11-26
 

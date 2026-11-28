@@ -393,6 +393,9 @@ struct Tree {
 
     /// The commands the build declared, in the order it declared them.
     commands: Vec<Command>,
+
+    /// The boxes the build called `Ui::take_keys` for.
+    key_takers: HashSet<Id>,
 }
 
 impl Tree {
@@ -526,6 +529,9 @@ pub struct Ui {
     /// The commands this build has declared.
     commands: Vec<Command>,
 
+    /// The boxes this build has called `Ui::take_keys` for.
+    key_takers: HashSet<Id>,
+
     /// The chords the settings give to commands, by title.
     chords: HashMap<String, Chord>,
 
@@ -586,6 +592,7 @@ impl Ui {
             pane_modifier: None,
             menu: None,
             commands: Vec::new(),
+            key_takers: HashSet::new(),
             chords: HashMap::new(),
             running: None,
             command_palette: None,
@@ -645,6 +652,7 @@ impl Ui {
         self.asked_close.set(false);
         self.running = self.route.run.take();
         self.commands.clear();
+        self.key_takers.clear();
         self.route.take(&self.events, &self.last);
         self.boxes.clear();
         self.roots = [None; 4];
@@ -682,6 +690,7 @@ impl Ui {
             index,
             roots: self.roots,
             commands: std::mem::take(&mut self.commands),
+            key_takers: std::mem::take(&mut self.key_takers),
         };
         let builds = self.builds;
         self.menu.take_if(|menu| menu.built != builds);
@@ -905,8 +914,12 @@ impl Ui {
     }
 
     /// The key presses meant for the box with this id, if it has focus. They
-    /// are removed, so nothing else sees them.
+    /// are removed, so nothing else sees them. While the box has focus, a
+    /// key with no Ctrl, Alt or Super comes here before a command bound to it.
     pub fn take_keys(&mut self, id: Id) -> Vec<KeyEvent> {
+        if id != Id::NONE {
+            self.key_takers.insert(id);
+        }
         if id == Id::NONE || id != self.route.focus {
             return Vec::new();
         }

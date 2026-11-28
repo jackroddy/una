@@ -828,7 +828,7 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test::{Frame, click, frames, key, move_to, press};
+    use super::super::test::{Frame, chord, click, frames, key, move_to, press};
     use super::super::*;
     use crate::input::{Event, Key};
     use crate::scene::Shape;
@@ -955,6 +955,58 @@ mod tests {
         assert_eq!(runs, [4, 1]);
         assert!(frames[9].shows("Cut"));
         assert!(!frames[10].shows("Cut"));
+    }
+
+    #[test]
+    fn an_open_menu_takes_a_plain_key_bound_to_a_command_and_a_ctrl_chord_still_runs() {
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![chord("down")]),
+            (2, vec![chord("ctrl+s")]),
+            (3, vec![]),
+        ];
+        let mut runs = Vec::new();
+        let mut open = true;
+        let frames = frames(WINDOW, steps, |ui| {
+            if ui.command("Nudge down", Some("down")) {
+                runs.push("Nudge down");
+            }
+            if ui.command("Save", Some("ctrl+s")) {
+                runs.push("Save");
+            }
+            let id = ui.id("menu");
+            if open {
+                ui.open_menu(id, AT);
+                open = false;
+            }
+            ui.menu(id, &entries());
+        });
+        assert_eq!(drawn(&frames[1], "Copy").0, Face::ChromeBold);
+        assert_eq!(runs, ["Save"]);
+    }
+
+    #[test]
+    fn a_plain_key_bound_to_a_command_runs_it_once_the_menu_closes() {
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![chord("escape")]),
+            (2, vec![chord("down")]),
+            (3, vec![]),
+        ];
+        let mut runs = 0;
+        let mut open = true;
+        frames(WINDOW, steps, |ui| {
+            if ui.command("Nudge down", Some("down")) {
+                runs += 1;
+            }
+            let id = ui.id("menu");
+            if open {
+                ui.open_menu(id, AT);
+                open = false;
+            }
+            ui.menu(id, &entries());
+        });
+        assert_eq!(runs, 1);
     }
 
     #[test]
@@ -1254,6 +1306,23 @@ mod tests {
         let choices = [0, 1, 2].map(Answer::Choice);
         assert_eq!(answers, choices);
         assert_eq!(drawn(&frames[9], "Save").0, Face::MenuBold);
+    }
+
+    #[test]
+    fn a_dialog_takes_a_plain_key_bound_to_a_command() {
+        let steps = vec![(0, vec![]), (600, vec![chord("down")]), (601, vec![])];
+        let mut runs = 0;
+        let mut answers = Vec::new();
+        let frames = frames(WINDOW, steps, |ui| {
+            if ui.command("Nudge down", Some("down")) {
+                runs += 1;
+            }
+            let id = ui.id("dialog");
+            answers.extend(ui.dialog(id, "Save the changes?", "", &CHOICES));
+        });
+        assert_eq!(runs, 0);
+        assert_eq!(drawn(&frames[1], "Discard").0, Face::MenuBold);
+        assert!(answers.is_empty());
     }
 
     #[test]

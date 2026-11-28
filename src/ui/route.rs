@@ -264,7 +264,8 @@ impl Route {
             self.tab(key.mods.shift, tree);
             return;
         }
-        let typing = terminal || (plain && focused.is_some_and(|node| node.types));
+        let takes = |node: &Node| node.types || tree.key_takers.contains(&node.id);
+        let typing = terminal || (plain && focused.is_some_and(takes));
         let chord = Chord {
             mods: key.mods,
             key: key.key,
