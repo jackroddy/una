@@ -45,6 +45,8 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::super::test::{frames, move_to, press, release};
     use super::super::*;
 
@@ -160,5 +162,34 @@ mod tests {
             dropped.extend(ui.dropped::<u32>(b));
         });
         assert_eq!(dropped, [7]);
+    }
+
+    #[test]
+    fn files_dragged_from_another_app_drop_on_the_site_under_the_drop_and_not_after_it_leaves() {
+        let paths = vec![PathBuf::from("/tmp/a.txt")];
+        let entered = Event::DragEntered {
+            paths: paths.clone(),
+        };
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![entered.clone(), move_to((10.0, 110.0))]),
+            (2, vec![Event::Dropped { at: (10.0, 112.0) }]),
+            (3, vec![entered, move_to((10.0, 110.0))]),
+            (4, vec![Event::DragLeft, Event::PointerLeft]),
+        ];
+        let mut seen = Vec::new();
+        frames(WINDOW, steps, |ui| {
+            let site = ui.leaf(Spec {
+                click: false,
+                ..row(ui, "files", 100)
+            });
+            let dragging = ui.dragging::<Vec<PathBuf>>().is_some();
+            seen.push((dragging, site.hovered, ui.dropped(site)));
+        });
+        assert_eq!(seen[1], (true, false, None));
+        assert_eq!(seen[2], (true, true, None));
+        assert_eq!(seen[3], (false, false, Some(paths)));
+        assert_eq!(seen[6], (true, true, None));
+        assert!(seen[7..].iter().all(|seen| *seen == (false, false, None)));
     }
 }

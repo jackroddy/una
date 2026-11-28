@@ -1,4 +1,5 @@
 use std::fmt;
+use std::path::PathBuf;
 
 /// Something that happened to the window, with positions in physical
 /// pixels from its top left corner.
@@ -44,6 +45,19 @@ pub enum Event {
 
     /// The compositor asked the window to close.
     CloseRequested,
+
+    /// Another app drags these paths over the window.
+    DragEntered {
+        paths: Vec<PathBuf>,
+    },
+
+    /// The drag from another app left the window without a drop.
+    DragLeft,
+
+    /// The drag from another app was dropped at `at`.
+    Dropped {
+        at: (f64, f64),
+    },
 }
 
 #[derive(Clone, PartialEq, Debug)]

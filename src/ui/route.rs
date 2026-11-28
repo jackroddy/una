@@ -222,6 +222,12 @@ impl Route {
                 Event::Focus(false) => self.mods = Mods::default(),
                 Event::Focus(true) => {}
                 Event::CloseRequested => self.close = true,
+                Event::DragEntered { paths } => self.drag = Some(Box::new(paths.clone())),
+                Event::DragLeft => self.drag = None,
+                Event::Dropped { at } => {
+                    self.move_to(*at);
+                    self.drop(*at, tree);
+                }
             }
         }
         self.hot = self.pointer.map_or(Id::NONE, |at| tree.hit(at, clickable));

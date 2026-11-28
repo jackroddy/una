@@ -1,4 +1,7 @@
+use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 
 use calloop::PostAction;
 use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
@@ -14,6 +17,7 @@ use smithay_client_toolkit::primary_selection::device::{
 use smithay_client_toolkit::primary_selection::selection::{
     PrimarySelectionSource, PrimarySelectionSourceHandler,
 };
+use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::globals::GlobalList;
 use wayland_client::protocol::wl_data_device::WlDataDevice;
 use wayland_client::protocol::wl_data_device_manager::DndAction;
@@ -24,10 +28,14 @@ use wayland_client::{Connection, QueueHandle};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 
-use super::Window;
+use super::{Window, physical_at};
+use crate::input::Event;
 
 /// The text types una offers, and reads in this order of preference.
 const TEXT_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+
+/// The type of a list of files another app drags.
+const URI_LIST: &str = "text/uri-list";
 
 const CLIPBOARD: usize = 0;
 const PRIMARY: usize = 1;
@@ -54,6 +62,29 @@ pub(super) struct Selections {
     /// A type only una's own sources offer, with the process id in it,
     /// so una knows its own selection when the compositor offers it back.
     own_mime: String,
+
+    /// The drag of files from another app over the window.
+    drag: Option<DragIn>,
+
+    /// The drags begun, so that a read which ends after its drag left
+    /// is dropped.
+    drags: u64,
+}
+
+/// A drag of files from another app, from its enter until its drop is
+/// finished or it leaves.
+struct DragIn {
+    offer: DragOffer,
+
+    /// The count in `Selections::drags` when it entered.
+    number: u64,
+
+    /// The pointer in pixels.
+    at: (f64, f64),
+
+    /// The paths, once read.
+    paths: Option<Vec<PathBuf>>,
+    dropped: bool,
 }
 
 impl Selections {
@@ -69,6 +100,8 @@ impl Selections {
             reads: [0; 2],
             serial: None,
             own_mime: format!("application/x-una-{}", std::process::id()),
+            drag: None,
+            drags: 0,
         }
     }
 
@@ -129,38 +162,120 @@ fn pick(mimes: &[String], own_mime: &str) -> Option<&'static str> {
     (TEXT_MIMES.into_iter()).find(|&mime| mimes.iter().any(|offered| offered == mime))
 }
 
+/// The local paths of the `file:` URIs in a `text/uri-list`, as RFC 2483
+/// lays it out. A URI that names another host is left out.
+fn uri_paths(list: &str) -> Vec<PathBuf> {
+    (list.lines())
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|uri| {
+            let rest = uri.strip_prefix("file://")?;
+            let (host, path) = rest.split_at(rest.find('/')?);
+            let local = host.is_empty() || host == "localhost";
+            local.then(|| PathBuf::from(OsString::from_vec(percent_decoded(path))))
+        })
+        .collect()
+}
+
+/// `text` with each `%` and two hex digits replaced by the byte they name.
+fn percent_decoded(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = (bytes.get(i + 1..i + 3))
+            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                decoded.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                decoded.push(byte);
+                i += 1;
+            }
+        }
+    }
+    decoded
+}
+
 impl Window {
     /// Reads the text another app offers on selection `which` as it
     /// arrives through `pipe`, and keeps it.
     fn read_selection(&mut self, which: usize, pipe: ReadPipe) {
         self.selections.reads[which] += 1;
         let read = self.selections.reads[which];
+        self.read_pipe(pipe, move |window, bytes| {
+            if let (Some(bytes), true) = (bytes, window.selections.reads[which] == read) {
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                window.selections.texts[which] = Some(text);
+                window.request_frame();
+            }
+        });
+    }
+
+    /// Reads `pipe` to its end as its bytes arrive, then calls `done`
+    /// with them, or with `None` when the read fails.
+    fn read_pipe(
+        &mut self,
+        pipe: ReadPipe,
+        done: impl FnOnce(&mut Window, Option<Vec<u8>>) + 'static,
+    ) {
         if rustix::io::ioctl_fionbio(&pipe, true).is_err() {
+            done(self, None);
             return;
         }
         let mut bytes = Vec::new();
         let mut chunk = [0; 4096];
+        let mut done = Some(done);
         let _ = self
             .loop_handle
             .insert_source(pipe, move |(), file, window| {
-                loop {
+                let read = loop {
                     match (&**file).read(&mut chunk) {
-                        Ok(0) => break,
+                        Ok(0) => break Some(std::mem::take(&mut bytes)),
                         Ok(n) => bytes.extend_from_slice(&chunk[..n]),
                         Err(error) if error.kind() == ErrorKind::WouldBlock => {
                             return PostAction::Continue;
                         }
                         Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                        Err(_) => return PostAction::Remove,
+                        Err(_) => break None,
                     }
-                }
-                if window.selections.reads[which] == read {
-                    let text = String::from_utf8_lossy(&bytes).into_owned();
-                    window.selections.texts[which] = Some(text);
-                    window.request_frame();
+                };
+                if let Some(done) = done.take() {
+                    done(window, read);
                 }
                 PostAction::Remove
             });
+    }
+
+    /// Keeps the paths read for drag `number`, and finishes its drop if
+    /// it was dropped while they were read.
+    fn drag_read(&mut self, number: u64, paths: Vec<PathBuf>) {
+        let Some(drag) = (self.selections.drag.as_mut()).filter(|drag| drag.number == number)
+        else {
+            return;
+        };
+        drag.paths = Some(paths.clone());
+        let dropped = drag.dropped;
+        if !paths.is_empty() {
+            self.push(Event::DragEntered { paths });
+        }
+        if dropped {
+            self.finish_drop();
+        }
+    }
+
+    /// Hands the frame the drop of the drag from another app, and tells
+    /// that app the drop is done.
+    fn finish_drop(&mut self) {
+        let Some(drag) = self.selections.drag.take() else {
+            return;
+        };
+        self.push(Event::Dropped { at: drag.at });
+        drag.offer.finish();
+        drag.offer.destroy();
     }
 
     /// Writes selection `which`'s text to the app that asked for it, as
@@ -198,15 +313,61 @@ impl DataDeviceHandler for Window {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlDataDevice,
-        _: f64,
-        _: f64,
-        _: &WlSurface,
+        x: f64,
+        y: f64,
+        surface: &WlSurface,
     ) {
+        self.selections.drag = None;
+        if surface != self.window.wl_surface() {
+            return;
+        }
+        let Some(offer) =
+            (self.selections.data_device.as_ref()).and_then(|device| device.data().drag_offer())
+        else {
+            return;
+        };
+        if !offer.with_mime_types(|mimes| mimes.iter().any(|mime| mime == URI_LIST)) {
+            offer.accept_mime_type(offer.serial, None);
+            return;
+        }
+
+        // copy only, so a drop on no drop site costs the other app nothing
+        offer.set_actions(DndAction::Copy, DndAction::Copy);
+        offer.accept_mime_type(offer.serial, Some(URI_LIST.to_string()));
+        let Ok(pipe) = offer.receive(URI_LIST.to_string()) else {
+            return;
+        };
+        self.selections.drags += 1;
+        let number = self.selections.drags;
+        let at = physical_at((x, y), self.scale);
+        self.selections.drag = Some(DragIn {
+            offer,
+            number,
+            at,
+            paths: None,
+            dropped: false,
+        });
+        self.push(Event::PointerMoved { at });
+        self.read_pipe(pipe, move |window, bytes| {
+            let list = String::from_utf8_lossy(bytes.as_deref().unwrap_or_default());
+            window.drag_read(number, uri_paths(&list));
+        });
     }
 
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        if self.selections.drag.take_if(|drag| !drag.dropped).is_some() {
+            self.push(Event::DragLeft);
+            self.push(Event::PointerLeft);
+        }
+    }
 
-    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, x: f64, y: f64) {
+        let at = physical_at((x, y), self.scale);
+        if let Some(drag) = self.selections.drag.as_mut().filter(|drag| !drag.dropped) {
+            drag.at = at;
+            self.push(Event::PointerMoved { at });
+        }
+    }
 
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
         let Some(offer) = (self.selections.data_device.as_ref())
@@ -224,7 +385,15 @@ impl DataDeviceHandler for Window {
         }
     }
 
-    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        let Some(drag) = self.selections.drag.as_mut() else {
+            return;
+        };
+        drag.dropped = true;
+        if drag.paths.is_some() {
+            self.finish_drop();
+        }
+    }
 }
 
 impl DataOfferHandler for Window {
@@ -347,5 +516,21 @@ mod tests {
         assert_eq!(pick(&legacy, own), Some("UTF8_STRING"));
         assert_eq!(pick(&offer(&["image/png"]), own), None);
         assert_eq!(pick(&offer(&["text/plain", own]), own), None);
+    }
+
+    #[test]
+    fn a_uri_list_gives_the_local_files_decoded_and_skips_comments_and_other_hosts() {
+        let list = "# from a file manager\r\nfile:///home/a/notes.txt\r\nfile://localhost/tmp/two%20words\r\nfile://elsewhere/etc/passwd\r\nhttps://example.com/x\r\nfile:///odd%zzname%2\r\n";
+        let paths: Vec<PathBuf> = ["/home/a/notes.txt", "/tmp/two words", "/odd%zzname%2"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(uri_paths(list), paths);
+    }
+
+    #[test]
+    fn percent_decoding_keeps_bytes_that_are_not_utf8() {
+        let path = &uri_paths("file:///a%FFb")[0];
+        assert_eq!(path.as_os_str().as_encoded_bytes(), b"/a\xFFb");
     }
 }

@@ -1,4 +1,6 @@
-use una::{Cursor, Layer, Length, Look, Point, Spec};
+use std::path::PathBuf;
+
+use una::{Cursor, Flow, Layer, Length, Look, Point, Spec};
 
 const WIDTH: u16 = 32;
 
@@ -11,6 +13,7 @@ fn main() {
         .iter()
         .map(|item| item.to_string())
         .collect();
+    let mut files: Vec<PathBuf> = Vec::new();
     app.run(|ui| {
         let palette = ui.palette().clone();
         ui.column(|ui| {
@@ -80,6 +83,36 @@ fn main() {
             if let Some((from, to)) = moved {
                 let item = items.remove(from);
                 items.insert(to, item);
+            }
+            ui.space(Length::Cells(1));
+            ui.label("Drop files here from a file manager");
+            let border = Look {
+                border: Some(palette.border),
+                ..Look::default()
+            };
+            let spec = Spec {
+                id: ui.id("files"),
+                flow: Flow::Column,
+                width: Length::Cells(WIDTH * 2),
+                height: Length::Children,
+                pad: [8, 4, 8, 4],
+                look: border,
+                hovered: ui.dragging::<Vec<PathBuf>>().map(|_| Look {
+                    border: Some(palette.accent),
+                    ..border
+                }),
+                ..Spec::default()
+            };
+            let site = ui.group(spec, |ui| {
+                if files.is_empty() {
+                    ui.label("no files yet");
+                }
+                for file in &files {
+                    ui.label(&file.display().to_string());
+                }
+            });
+            if let Some(dropped) = ui.dropped::<Vec<PathBuf>>(site) {
+                files = dropped;
             }
         });
     });
