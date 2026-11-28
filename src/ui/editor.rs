@@ -152,12 +152,12 @@ pub(super) fn press(
     }
     let selection = &mut state.selection;
     let to = match (key.key, mods.ctrl) {
-        (Key::Enter, true) => {
-            keyed.submitted = true;
+        (Key::Enter, false) if mods.shift => {
+            keyed.changed |= insert(text, selection, "\n");
             return;
         }
-        (Key::Enter, false) => {
-            keyed.changed |= insert(text, selection, "\n");
+        (Key::Enter, _) => {
+            keyed.submitted = true;
             return;
         }
         (Key::Char('v'), true) => {
@@ -226,8 +226,8 @@ struct View {
 
 impl Ui {
     /// A text box of many lines editing `text`, which fills its parent.
-    /// It wraps at its width and scrolls by rows. Enter starts a new line
-    /// and Ctrl+Enter sets `submitted`.
+    /// It wraps at its width and scrolls by rows. Enter sets `submitted`
+    /// and Shift+Enter starts a new line.
     pub fn editor(&mut self, id: Id, text: &mut String) -> FieldSignal {
         let derived = |label: &str| {
             if id == Id::NONE {
@@ -595,11 +595,13 @@ mod tests {
     }
 
     #[test]
-    fn enter_starts_a_new_line_and_ctrl_enter_submits() {
-        let (text, selection, keyed) = edit("ab", 7, 1, &[(Key::Enter, PLAIN)]);
+    fn enter_submits_and_shift_enter_starts_a_new_line() {
+        let (text, _, keyed) = edit("ab", 7, 1, &[(Key::Enter, PLAIN)]);
+        assert_eq!(text, "ab");
+        assert!(keyed.submitted && !keyed.changed);
+        let (text, selection, keyed) = edit("ab", 7, 1, &[(Key::Enter, SHIFT)]);
         assert_eq!((text.as_str(), selection.caret), ("a\nb", 2));
         assert!(keyed.changed && !keyed.submitted);
-        assert_eq!(edit("ab", 7, 1, &[(Key::Enter, SHIFT)]).0, "a\nb");
         let (text, _, keyed) = edit("ab", 7, 1, &[(Key::Enter, CTRL)]);
         assert_eq!(text, "ab");
         assert!(keyed.submitted && !keyed.changed);
@@ -776,13 +778,13 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_v_pastes_the_clipboards_lines_and_enter_breaks_a_line() {
+    fn ctrl_v_pastes_the_clipboards_lines_and_shift_enter_breaks_a_line() {
         let steps = vec![
             (0, vec![]),
             (10, click(cell_at(0.0, 9.0), 10)),
             (
                 20,
-                vec![chord(Key::Char('v'), CTRL), chord(Key::Enter, PLAIN)],
+                vec![chord(Key::Char('v'), CTRL), chord(Key::Enter, SHIFT)],
             ),
         ];
         let (text, _) = run_with_clipboard("ab", Some("x\r\ny"), steps);
@@ -790,13 +792,13 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_enter_is_signalled_as_submitted() {
+    fn enter_is_signalled_as_submitted() {
         let mut signals = Vec::new();
         let mut text = "ab".to_string();
         let steps = vec![
             (0, vec![]),
             (10, click((10.0, 10.0), 10)),
-            (20, vec![chord(Key::Enter, CTRL)]),
+            (20, vec![chord(Key::Enter, PLAIN)]),
         ];
         frames(WINDOW, steps, |ui| {
             let id = ui.id("editor");

@@ -34,6 +34,16 @@ scaled, such as a drag ghost, leaves its text out.
 **No key hints.** No panel, screen or widget in una or its apps shows which
 key to press. una-53a161 removes the ones there are.
 
+**Enter submits.** In every text box una offers, and in any text box an
+app builds on una, Enter submits what was typed. It sets `submitted` and
+never inserts a newline. Ctrl+Enter does the same as Enter. In a box that
+holds many lines, such as `Ui::editor`, Shift+Enter inserts a newline,
+and no other key does. In a box of one line, such as `Ui::field`,
+Shift+Enter submits like Enter. Pasted text keeps its newlines in a box
+of many lines. This is about typing text only. Enter on a list, a menu,
+a dialog or a button still picks or runs it. A box that passes every key
+on, as a terminal does, hands Enter to its program unchanged.
+
 **No imposed file filters.** A file picker never opens filtered, and una
 gives an app no way to make it. Only what the user types filters it. An
 extension is only letters in a name.
