@@ -2,6 +2,7 @@ use super::scroll::{RowsState, rows_height};
 use super::widgets::rows_span;
 use super::{Flow, Id, Length, Look, RowsSignal, Spec, Ui, hash};
 use crate::grid::{Point, Size};
+use crate::input::Key;
 use crate::panes::Axis;
 use crate::text::columns;
 use crate::theme::Rgba;
@@ -29,7 +30,9 @@ impl Ui {
     /// A view of `lines` of styled text, one cell of the style's face high
     /// each, that scrolls by rows and builds only the lines in view.
     /// `height` counts rows as in `list`. una cuts off a line that runs
-    /// past the right edge, so the app wraps to `text_columns`.
+    /// past the right edge, so the app wraps to `text_columns`. A click
+    /// gives the view focus, and its keys then scroll it as `list`'s
+    /// move the selection.
     pub fn text(&mut self, id: Id, lines: &[Line], height: Length) -> RowsSignal {
         let face = self.style.face;
         let cell = self.metrics.cell(face);
@@ -45,6 +48,10 @@ impl Ui {
         let room = self.rows_room(id, height, [0; 4]);
         let whole = (room / row_height) as usize;
         let first = self.state::<RowsState>(id).first;
+        let keyed = self.text_keys(id, first, lines.len(), whole);
+        if keyed != first {
+            self.scroll_rows_to(id, keyed);
+        }
         if let Some(first) =
             self.drag_bar(bar_id, Axis::Vertical, rows_span(lines.len(), first, whole))
         {
@@ -61,6 +68,7 @@ impl Ui {
             width: Length::Fill(1),
             height,
             face,
+            focus: !self.disabled,
             ..Spec::default()
         };
         let bar = rows_span(lines.len(), 0, whole).overflows();
@@ -76,6 +84,26 @@ impl Ui {
             shown = Some(rows);
         });
         shown.unwrap()
+    }
+
+    /// The line at the top of a `text` view of `count` lines that shows
+    /// `whole` of them, after the keys pressed on it, from `first`.
+    fn text_keys(&mut self, id: Id, first: usize, count: usize, whole: usize) -> usize {
+        let last = count.saturating_sub(whole);
+        let page = whole.max(1);
+        let mut first = first.min(last);
+        for key in self.take_keys(id) {
+            first = match key.key {
+                Key::Up => first.saturating_sub(1),
+                Key::Down => (first + 1).min(last),
+                Key::PageUp => first.saturating_sub(page),
+                Key::PageDown => (first + page).min(last),
+                Key::Home => 0,
+                Key::End => last,
+                _ => continue,
+            };
+        }
+        first
     }
 
     /// How many cells of the style's face wide the text of the `text`
@@ -143,9 +171,9 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test::{Frame, frames, frames_sized};
+    use super::super::test::{Frame, click, frames, frames_sized, key};
     use super::super::*;
-    use crate::input::Event;
+    use crate::input::{Event, Key};
     use crate::scene::{Face, Shape};
 
     const WINDOW: Size = Size {
@@ -343,5 +371,46 @@ mod tests {
             ui.text(id, &[Line { runs: &[] }], Length::Fill(1));
         });
         assert_eq!(columns, [None, Some(20), Some(20), Some(40), Some(40)]);
+    }
+
+    /// The lines in view of a text view of 20 lines, 4 high, after a
+    /// click on it and then each key in turn.
+    fn visible_after_keys(keys: &[Key]) -> Vec<std::ops::Range<usize>> {
+        let mut steps = vec![(0, vec![]), (0, click((10.0, 10.0), 0))];
+        for &pressed in keys {
+            steps.push((0, vec![Event::Key(key(pressed))]));
+        }
+        let mut visible = Vec::new();
+        let frames = frames(WINDOW, steps, |ui| {
+            visible.push(numbered(ui, 20, Length::Cells(4)).visible);
+        });
+        // the first frame builds twice, and each frame with events
+        // builds twice, so its last build is every second one
+        assert_eq!(visible.len(), 2 * frames.len());
+        visible.into_iter().skip(1).step_by(2).skip(1).collect()
+    }
+
+    #[test]
+    fn up_and_down_scroll_a_focused_text_view_one_line_and_stop_at_the_ends() {
+        use Key::*;
+        let visible = visible_after_keys(&[Up, Down, Down, Up]);
+        assert_eq!(visible, [0..4, 0..4, 1..5, 2..6, 1..5]);
+    }
+
+    #[test]
+    fn page_keys_scroll_a_focused_text_view_a_page_and_home_and_end_go_to_its_ends() {
+        use Key::*;
+        let visible = visible_after_keys(&[PageDown, PageDown, PageUp, End, PageDown, Home]);
+        assert_eq!(visible, [0..4, 4..8, 8..12, 4..8, 16..20, 16..20, 0..4]);
+    }
+
+    #[test]
+    fn a_text_view_without_focus_leaves_the_keys_alone() {
+        let steps = vec![(0, vec![]), (0, vec![Event::Key(key(Key::Down))])];
+        let mut visible = Vec::new();
+        frames(WINDOW, steps, |ui| {
+            visible.push(numbered(ui, 20, Length::Cells(4)).visible);
+        });
+        assert_eq!(visible.last(), Some(&(0..4)));
     }
 }
