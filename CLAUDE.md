@@ -38,6 +38,10 @@ key to press. una-53a161 removes the ones there are.
 gives an app no way to make it. Only what the user types filters it. An
 extension is only letters in a name.
 
+**No screenshots, for now.** Until Jack says una is stable, nobody takes
+screenshots for the README or the docs. The screenshot already in the
+README stays as it is.
+
 ## conventions
 
 **Formatting.** Stock rustfmt, with no configuration. Do not add a
