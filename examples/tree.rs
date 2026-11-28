@@ -1,4 +1,4 @@
-use una::{Length, Spec, Style, TreeRow, TreeSignal};
+use una::{Length, Spec, TreeRow};
 
 /// 100 sections of 9 chapters of 10 pages, 10,000 nodes in all.
 const SECTIONS: usize = 100;
@@ -104,26 +104,18 @@ fn main() {
                 outline.rows.len()
             ));
             ui.label(&opened);
-            let area = ui.id("rows area");
-            let style = Style::small(ui.palette());
-            let row_height = style.px(ui, style.row).max(1);
-            let height = ui.rect(area).map_or(1, |rect| rect.height / row_height);
-            let spec = Spec {
-                id: area,
-                width: Length::Fill(1),
-                height: Length::Fill(1),
-                ..Spec::default()
-            };
-            let mut signal = TreeSignal::default();
-            ui.group(spec, |ui| {
-                let id = ui.id("tree");
-                let height = height.clamp(1, u16::MAX as i32) as u16;
-                let nodes = &outline.nodes;
-                let shown = &outline.shown;
-                signal = ui.tree(id, &outline.rows, height, &mut selected, |ui, row| {
+            let id = ui.id("tree");
+            let nodes = &outline.nodes;
+            let shown = &outline.shown;
+            let signal = ui.tree(
+                id,
+                &outline.rows,
+                Length::Fill(1),
+                &mut selected,
+                |ui, row| {
                     ui.label(&nodes[shown[row]].name);
-                });
-            });
+                },
+            );
             if let Some(row) = signal.activated {
                 opened = format!("opened {}", outline.nodes[outline.shown[row]].name);
             }

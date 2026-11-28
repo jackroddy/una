@@ -182,7 +182,7 @@ fn main() {
             };
             ui.label(&opened_text);
             let id = ui.id("list");
-            let signal = ui.list(id, ROWS, 12, &mut selected, |ui, index| {
+            let signal = ui.list(id, ROWS, Length::Fill(1), &mut selected, |ui, index| {
                 ui.label(&format!("row {index}"));
             });
             if signal.activated.is_some() {

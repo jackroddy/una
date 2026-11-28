@@ -39,7 +39,7 @@ pub struct TreeSignal {
 }
 
 impl Ui {
-    /// A `list` `height` rows high of the tree rows the app shows now, in
+    /// A `list` `height` high of the tree rows the app shows now, in
     /// order, each indented by its depth with an arrow on a row with children.
     /// `row` builds what follows the arrow. Left closes the selected row
     /// or moves to its parent, and Right opens it or moves to its first
@@ -48,7 +48,7 @@ impl Ui {
         &mut self,
         id: Id,
         rows: &[TreeRow],
-        height: u16,
+        height: Length,
         selected: &mut usize,
         mut row: impl FnMut(&mut Ui, usize),
     ) -> TreeSignal {
@@ -190,7 +190,7 @@ mod tests {
         };
         ui.group(frame, |ui| {
             let id = ui.id("tree");
-            signal = ui.tree(id, rows, 4, selected, |ui, index| {
+            signal = ui.tree(id, rows, Length::Cells(4), selected, |ui, index| {
                 ui.label(&format!("row {index}"));
             });
         });
@@ -318,7 +318,9 @@ mod tests {
         frames(WINDOW, vec![(0, vec![]); 2], |ui| {
             built.clear();
             let id = ui.id("tree");
-            ui.tree(id, &rows, 4, &mut selected, |_, index| built.push(index));
+            ui.tree(id, &rows, Length::Cells(4), &mut selected, |_, index| {
+                built.push(index)
+            });
         });
         assert_eq!(built, [0, 1, 2, 3]);
     }

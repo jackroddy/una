@@ -109,12 +109,7 @@ impl Ui {
         let signal = self.signal(id);
         let row_height = row_height.max(1);
 
-        // a box of a set height has its room in this frame, where the
-        // last frame's could be from before the window changed size
-        let room = match spec.height {
-            Length::Px(height) => (height - spec.pad[1] - spec.pad[3]).max(0),
-            _ => self.inner_height(id, spec.pad),
-        };
+        let room = self.rows_room(id, spec.height, spec.pad);
         let whole = (room / row_height) as usize;
         let in_view = (room + row_height - 1) / row_height;
         let mut state = self.state::<RowsState>(id);
@@ -163,6 +158,16 @@ impl Ui {
         RowsSignal { signal, visible }
     }
 
+    /// The height inside a `rows` box with this id and height.
+    pub(super) fn rows_room(&self, id: Id, height: Length, pad: [i32; 4]) -> i32 {
+        // a box of a set height has its room in this frame, where the
+        // last frame's could be from before the window changed size
+        match height {
+            Length::Px(height) => (height - pad[1] - pad[3]).max(0),
+            _ => self.inner_height(id, pad),
+        }
+    }
+
     /// Scrolls the `rows` box with this id so that `row` is at the top, or
     /// as near it as the rows allow.
     pub(super) fn scroll_rows_to(&mut self, id: Id, row: usize) {
@@ -185,6 +190,20 @@ impl Ui {
         state.carry = 0.0;
         self.set_state(id, state);
         self.requests.again = true;
+    }
+}
+
+/// The height of a box of `count` rows, each `row_height` pixels high,
+/// from a height that counts rows: `Cells(n)` is n rows, `Text` is one
+/// row and `Children` is every row.
+pub(super) fn rows_height(height: Length, count: usize, row_height: i32) -> Length {
+    let rows =
+        |count: usize| Length::Px(row_height.saturating_mul(count.min(i32::MAX as usize) as i32));
+    match height {
+        Length::Cells(count) => rows(count as usize),
+        Length::Text => rows(1),
+        Length::Children => rows(count),
+        Length::Px(_) | Length::Fill(_) => height,
     }
 }
 

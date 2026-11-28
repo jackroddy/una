@@ -29,11 +29,32 @@ fn pad(node: &Node, axis: usize) -> i32 {
 }
 
 fn size(boxes: &mut [Node], axis: usize, metrics: Metrics) {
-    // a Fill child of a box sized by its children is sized by its own
-    // children, since its parent has nothing to share
+    // an in-flow box sized by its children fills when one of its in-flow
+    // children fills, so a Fill box inside a column takes the room the
+    // column's parent has. a floating box stays sized by its children,
+    // which keeps a scroll box's content as tall as what it holds
+    let mut holds_fill = vec![false; boxes.len()];
+    for i in (0..boxes.len()).rev() {
+        let node = &boxes[i];
+        let fills = match node.length[axis] {
+            Length::Fill(_) => true,
+            Length::Children => holds_fill[i],
+            _ => false,
+        };
+        if let (true, None, Some(parent)) = (fills, node.float, node.parent) {
+            holds_fill[parent] = true;
+        }
+    }
+
+    // a Fill child of a floating box sized by its children is sized by
+    // its own children, since its parent has nothing to share
     let mut lengths: Vec<Length> = Vec::with_capacity(boxes.len());
-    for node in boxes.iter() {
-        let length = match (node.length[axis], node.parent) {
+    for (i, node) in boxes.iter().enumerate() {
+        let length = match node.length[axis] {
+            Length::Children if holds_fill[i] && node.float.is_none() => Length::Fill(1),
+            length => length,
+        };
+        let length = match (length, node.parent) {
             (Length::Fill(_), Some(parent)) if lengths[parent] == Length::Children => {
                 Length::Children
             }
@@ -360,9 +381,31 @@ mod tests {
     }
 
     #[test]
-    fn a_fill_child_of_a_box_sized_by_its_children_is_sized_by_its_own() {
+    fn a_box_sized_by_its_children_fills_its_parent_when_a_child_fills() {
         let frame = frame(WINDOW, |ui| {
-            ui.group(Spec::default(), |ui| {
+            ui.column(|ui| {
+                ui.leaf(text("top"));
+                ui.leaf(Spec {
+                    text: "fill",
+                    width: Length::Fill(1),
+                    height: Length::Fill(1),
+                    ..Spec::default()
+                });
+            });
+            ui.leaf(text("below"));
+        });
+        assert_eq!(frame.rect_of("fill"), rect(0, 20, 1000, 760));
+        assert_eq!(frame.rect_of("below"), rect(0, 780, 50, 20));
+    }
+
+    #[test]
+    fn a_fill_child_of_a_floating_box_sized_by_its_children_is_sized_by_its_own() {
+        let frame = frame(WINDOW, |ui| {
+            let floating = Spec {
+                float: Some(Point { x: 0, y: 0 }),
+                ..Spec::default()
+            };
+            ui.group(floating, |ui| {
                 ui.group(
                     Spec {
                         text: "fill",

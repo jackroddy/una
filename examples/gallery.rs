@@ -328,35 +328,25 @@ impl Widgets {
         });
     }
 
-    /// The list of rows, as many rows high as fit below the other widgets.
+    /// The list of rows, filling the height below the other widgets.
     fn list(&mut self, ui: &mut Ui) {
-        let area = ui.id("rows area");
-        let style = Style::small(ui.palette());
-        let row_height = style.px(ui, style.row).max(1);
-        let rows = ui.rect(area).map_or(1, |rect| rect.height / row_height);
-        let spec = Spec {
-            id: area,
-            width: Length::Fill(1),
-            height: Length::Fill(1),
-            ..Spec::default()
-        };
         let name = if self.name.is_empty() {
             "row"
         } else {
             &self.name
         };
-        let selected = &mut self.selected;
-        let mut activated = None;
-        ui.group(spec, |ui| {
-            let id = ui.id("rows");
-            let rows = rows.clamp(1, u16::MAX as i32) as u16;
-            let signal = ui.list(id, ROWS, rows, selected, |ui, index| {
+        let id = ui.id("rows");
+        let signal = ui.list(
+            id,
+            ROWS,
+            Length::Fill(1),
+            &mut self.selected,
+            |ui, index| {
                 ui.label(&format!("{name} {index}"));
-            });
-            activated = signal.activated;
-        });
-        if activated.is_some() {
-            self.opened = activated;
+            },
+        );
+        if signal.activated.is_some() {
+            self.opened = signal.activated;
         }
     }
 }

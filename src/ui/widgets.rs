@@ -1,6 +1,6 @@
 use std::mem;
 
-use super::scroll::RowsState;
+use super::scroll::{RowsState, rows_height};
 use super::{Flow, Id, Length, Look, Signal, Span, Spec, Ui, hash};
 use crate::grid::{Size, scaled};
 use crate::image::Image;
@@ -417,19 +417,21 @@ impl Ui {
         (click_or_key(signal), close)
     }
 
-    /// A scrolling list of `count` rows, `rows` of them high, each one row
-    /// of the style high. `row` builds the inside of a row, and is called only for the rows in
-    /// view. The arrow keys, Home, End, Page Up and Page Down move
-    /// `selected` and keep it in view, and a click selects a row.
+    /// A scrolling list of `count` rows, each one row of the style high.
+    /// `height` counts rows: `Length::Cells(12)` shows twelve, and
+    /// `Length::Fill(1)` fills the height the parent gives the list. `row`
+    /// builds the inside of a row, and is called only for the rows in view.
+    /// The arrow keys, Home, End, Page Up and Page Down move `selected` and
+    /// keep it in view, and a click selects a row.
     pub fn list(
         &mut self,
         id: Id,
         count: usize,
-        rows: u16,
+        height: Length,
         selected: &mut usize,
         row: impl FnMut(&mut Ui, usize),
     ) -> ListSignal {
-        self.list_with_keys(id, count, rows, selected, row, |_, _| None)
+        self.list_with_keys(id, count, height, selected, row, |_, _| None)
     }
 
     /// `list`, where `more_keys` takes each key the list does not with the
@@ -439,7 +441,7 @@ impl Ui {
         &mut self,
         id: Id,
         count: usize,
-        rows: u16,
+        height: Length,
         selected: &mut usize,
         mut row: impl FnMut(&mut Ui, usize),
         mut more_keys: impl FnMut(Key, usize) -> Option<usize>,
@@ -453,8 +455,9 @@ impl Ui {
         } else {
             Id(super::hash(id.0, "##bar").max(1))
         };
-        let room = rows as i32 * row_height;
-        let whole = rows as usize;
+        let height = rows_height(height, count, row_height);
+        let room = self.rows_room(rows_id, height, [0; 4]);
+        let whole = (room / row_height) as usize;
         let mut activated = None;
         if !disabled {
             activated = self.list_keys(id, rows_id, count, whole.max(1), selected, &mut more_keys);
@@ -469,7 +472,7 @@ impl Ui {
             id,
             flow: Flow::Row,
             width: Length::Fill(1),
-            height: Length::Px(room),
+            height,
             pad: [line; 4],
             radius: style.px(self, style.radius),
             look: style.plain,
@@ -481,7 +484,7 @@ impl Ui {
             let rows = Spec {
                 id: rows_id,
                 width: Length::Fill(1),
-                height: Length::Fill(1),
+                height,
                 ..Spec::default()
             };
             let rows = ui.rows(rows, count, row_height, |ui, index| {
@@ -911,7 +914,7 @@ mod tests {
         };
         ui.group(frame, |ui| {
             let id = ui.id("list");
-            signal = ui.list(id, count, 4, selected, |ui, index| {
+            signal = ui.list(id, count, Length::Cells(4), selected, |ui, index| {
                 built.push(index);
                 ui.label(&format!("row {index}"));
             });
@@ -939,13 +942,74 @@ mod tests {
             rects.push(ui.rect(id));
             ui.column(|ui| {
                 ui.label("above");
-                ui.list(id, 100, 5, &mut selected, |ui, index| {
+                ui.list(id, 100, Length::Cells(5), &mut selected, |ui, index| {
                     ui.label(&format!("row {index}"));
                 });
                 ui.label("below");
             });
         });
         assert_eq!(rects[1], Some(rect(0, 24, 400, 5 * 24 + 2)));
+    }
+
+    #[test]
+    fn a_filling_list_inside_a_column_takes_the_height_below_the_rows_above_it() {
+        let mut rects = Vec::new();
+        let mut built = Vec::new();
+        let mut selected = 0;
+        frames(WINDOW, vec![(0, vec![]); 2], |ui| {
+            let id = ui.id("list");
+            rects.push(ui.rect(id));
+            built.clear();
+            ui.column(|ui| {
+                ui.label("above");
+                ui.list(id, 100, Length::Fill(1), &mut selected, |ui, index| {
+                    built.push(index);
+                    ui.label(&format!("row {index}"));
+                });
+            });
+        });
+        assert_eq!(rects[1], Some(rect(0, 24, 400, 276)));
+        assert_eq!(built, (0..12).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn page_down_on_a_filling_list_moves_by_the_whole_rows_that_fit() {
+        let mut selected = 0;
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![]),
+            (2, click((50.0, 10.0), 2)),
+            (3, press_key(Key::PageDown)),
+        ];
+        frames(WINDOW, steps, |ui| {
+            let id = ui.id("list");
+            ui.list(id, 100, Length::Fill(1), &mut selected, |ui, index| {
+                ui.label(&format!("row {index}"));
+            });
+        });
+
+        // 298 pixels inside the list's line hold 12 whole rows of 24
+        assert_eq!(selected, 12);
+    }
+
+    #[test]
+    fn a_list_counts_its_height_in_rows() {
+        let mut heights = Vec::new();
+        let mut selected = 0;
+        frames(WINDOW, vec![(0, vec![]); 2], |ui| {
+            let ids = [ui.id("cells"), ui.id("text"), ui.id("children")];
+            heights.push(ids.map(|id| ui.rect(id).map(|rect| rect.height)));
+            for (id, height) in
+                ids.into_iter()
+                    .zip([Length::Cells(3), Length::Text, Length::Children])
+            {
+                ui.list(id, 2, height, &mut selected, |_, _| {});
+            }
+        });
+        assert_eq!(
+            heights[1],
+            [Some(3 * 24 + 2), Some(24 + 2), Some(2 * 24 + 2)]
+        );
     }
 
     #[test]

@@ -88,6 +88,7 @@ pub enum Length {
     Text,
 
     /// The sum of the children along the box's flow, and the largest across it.
+    /// A box that does not float is `Fill(1)` instead while a child of it fills.
     #[default]
     Children,
 
