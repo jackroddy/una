@@ -78,6 +78,8 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `examples/timebar.rs`, a time bar drawn with `Ui::draw`, with a playhead that follows the pointer by the pixel.
 - `Ui::scrolled_surface`, an app-drawn pane with a scroll bar along its bottom edge and one along its right edge. The app gives each axis a `Span`: the length of its content, where the view starts and the length of the view, in any one unit. A bar shows while its content is longer than its view, and takes one cell of the pane. Dragging a bar's thumb puts the new start in `SurfaceSignal::scrolled_to`. The bars look like the list's.
 - Touchpad pinches. una binds `zwp_pointer_gestures_v1` when the compositor offers it and reports each step of a pinch as `Event::Pinch`. The pinches of a frame reach the app-drawn pane under the pointer as `Signal::pinched`, a `Pinch` with the factor they scaled by, all multiplied together, and the point they centre on in the pane's pixels. `examples/canvas.rs` zooms on a pinch.
+- `Ui::tree`, a list of the rows of a tree the app shows now. The app passes each row as a `TreeRow`, with its depth and whether it has children and is open, and owns which nodes are open. A row is indented two cells for each step of depth, and a row with children has an arrow. Left closes the selected row or moves to its parent, and Right opens it or moves to its first child. A click on an arrow, or Left or Right on a row that opens or closes, puts the row in `TreeSignal::toggled`, and the app opens or closes it. Like the list, the tree builds only the rows in view.
+- `examples/tree.rs`, a tree of 10,000 nodes.
 
 ### Changed
 

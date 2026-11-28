@@ -421,7 +421,22 @@ impl Ui {
         count: usize,
         rows: u16,
         selected: &mut usize,
+        row: impl FnMut(&mut Ui, usize),
+    ) -> ListSignal {
+        self.list_with_keys(id, count, rows, selected, row, |_, _| None)
+    }
+
+    /// `list`, where `more_keys` takes each key the list does not with the
+    /// selected row, and returns the row to select, or `None` to leave the
+    /// key unused.
+    pub(super) fn list_with_keys(
+        &mut self,
+        id: Id,
+        count: usize,
+        rows: u16,
+        selected: &mut usize,
         mut row: impl FnMut(&mut Ui, usize),
+        mut more_keys: impl FnMut(Key, usize) -> Option<usize>,
     ) -> ListSignal {
         let style = self.style;
         let disabled = self.disabled;
@@ -436,7 +451,7 @@ impl Ui {
         let whole = rows as usize;
         let mut activated = None;
         if !disabled {
-            activated = self.list_keys(id, rows_id, count, whole.max(1), selected);
+            activated = self.list_keys(id, rows_id, count, whole.max(1), selected, &mut more_keys);
             let first = self.state::<RowsState>(rows_id).first;
             let span = rows_span(count, first, whole);
             if let Some(first) = self.drag_bar(bar_id, Axis::Vertical, span) {
@@ -511,6 +526,7 @@ impl Ui {
         count: usize,
         page: usize,
         selected: &mut usize,
+        more_keys: &mut impl FnMut(Key, usize) -> Option<usize>,
     ) -> Option<usize> {
         let keys = self.take_keys(id);
         let last = count.checked_sub(1)?;
@@ -529,7 +545,10 @@ impl Ui {
                     activated = Some(current);
                     continue;
                 }
-                _ => continue,
+                other => match more_keys(other, current) {
+                    Some(row) => row.min(last),
+                    None => continue,
+                },
             };
             moved = true;
         }
@@ -566,7 +585,7 @@ impl Ui {
 
     /// A box one row of the style high around `text`, with `side` pixels
     /// either side of it.
-    fn row_box<'a>(&self, text: &'a str, face: Face, side: i32) -> Spec<'a> {
+    pub(super) fn row_box<'a>(&self, text: &'a str, face: Face, side: i32) -> Spec<'a> {
         let style = self.style;
         let room = (style.px(self, style.row) - self.metrics.cell(face).height).max(0);
         Spec {

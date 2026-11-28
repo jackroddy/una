@@ -25,6 +25,7 @@ mod scroll;
 mod surface;
 #[cfg(test)]
 pub(crate) mod test;
+mod tree;
 mod widgets;
 
 pub use bar::Span;
@@ -34,6 +35,7 @@ pub use field::FieldSignal;
 pub use overlay::{Answer, Choice, MenuEntry};
 use route::{Route, Typed};
 use surface::Shown;
+pub use tree::{TreeRow, TreeSignal};
 pub use widgets::{ListSignal, Style, TabsSignal};
 
 /// The time `animate` takes to cover the range from 0 to 1.

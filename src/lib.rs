@@ -30,5 +30,5 @@ pub use theme::{Palette, Rgba, SHADOW, Settings, Theme, mix};
 pub use ui::{
     Align, Answer, Choice, FieldSignal, Flow, FrameInput, Id, Layer, Length, ListSignal, Look,
     MenuEntry, Metrics, PanePart, PanesSignal, Pinch, Requests, RowsSignal, Signal, Span, Spec,
-    Style, TabsSignal, Ui,
+    Style, TabsSignal, TreeRow, TreeSignal, Ui,
 };

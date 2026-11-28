@@ -434,6 +434,8 @@ mod tests {
             '\u{f0156}',
             '\u{f0093}',
             '\u{f0096}',
+            '\u{f0140}',
+            '\u{f0142}',
         ] {
             let glyph = fonts.glyph(Face::Icon, icon).unwrap();
             assert!(glyph.height > 0 && glyph.height <= most);
