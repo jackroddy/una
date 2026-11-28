@@ -145,6 +145,14 @@ fn strip_mark(scene: &mut Scene, rect: Rect, x: i32, line: i32) {
     }
 }
 
+/// What a colour picker's open popup did in one build.
+#[derive(PartialEq)]
+enum Popup {
+    Open,
+    Closed,
+    PressedOutside,
+}
+
 /// The id of a part of the colour picker with this id.
 fn part(id: Id, name: &str) -> Id {
     Id(hash(id.0, name).max(1))
@@ -170,8 +178,9 @@ impl Ui {
             self.focus(if state.open { popup } else { id });
         }
         if state.open {
-            state.open = self.color_popup(popup, signal.rect, color, &mut state);
-            if !state.open {
+            let end = self.color_popup(popup, signal.rect, color, &mut state);
+            state.open = end == Popup::Open;
+            if end == Popup::Closed {
                 self.focus(id);
             }
         }
@@ -180,14 +189,14 @@ impl Ui {
     }
 
     /// Builds the open popup of a colour picker below `anchor`, and returns
-    /// whether it stays open.
+    /// whether it stays open and how it closed.
     fn color_popup(
         &mut self,
         popup: Id,
         anchor: Rect,
         color: &mut Rgba,
         state: &mut ColorState,
-    ) -> bool {
+    ) -> Popup {
         let style = Style::small(&self.palette);
         let outside = |at: &(f64, f64)| {
             let inside = |rect: Rect| rect.contains(at.0, at.1);
@@ -200,8 +209,11 @@ impl Ui {
             _ => false,
         });
         let escaped = (self.take_keys(popup).iter()).any(|key| key.key == Key::Escape);
-        if pressed_outside || escaped {
-            return false;
+        if pressed_outside {
+            return Popup::PressedOutside;
+        }
+        if escaped {
+            return Popup::Closed;
         }
 
         let px = |length| style.px(self, length);
@@ -234,7 +246,7 @@ impl Ui {
                 });
             });
         });
-        open
+        if open { Popup::Open } else { Popup::Closed }
     }
 
     /// The square of saturation across and value down. Returns whether a
@@ -578,6 +590,59 @@ mod tests {
         );
         assert!(frame_has(&frames[1], square));
         assert!(!frame_has(&frames[2], square));
+    }
+
+    /// Whether the swatch, and a focusable box at the bottom right, have
+    /// focus after each step.
+    fn focus_after(steps: Vec<Vec<Event>>) -> Vec<[bool; 2]> {
+        let mut color = BLUE;
+        let count = steps.len();
+        let steps = (steps.into_iter().enumerate())
+            .map(|(i, events)| (i as u64, events))
+            .collect();
+        let mut seen = vec![[false; 2]; count];
+        frames(WINDOW, steps, |ui| {
+            let id = ui.id("color");
+            ui.color(id, &mut color);
+            let other = ui.leaf(Spec {
+                id: ui.id("other"),
+                float: Some(Point { x: 300, y: 350 }),
+                width: Length::Px(50),
+                height: Length::Px(20),
+                click: true,
+                focus: true,
+                ..Spec::default()
+            });
+            seen[ui.now_ms() as usize] = [ui.signal(id).focused, other.focused];
+        });
+        seen
+    }
+
+    #[test]
+    fn escape_closes_the_popup_and_gives_the_focus_back_to_the_swatch() {
+        let focus = focus_after(vec![
+            vec![],
+            click((10.0, 10.0), 0),
+            vec![Event::Key(test::key(Key::Escape))],
+        ]);
+        assert_eq!(focus[1], [false, false]);
+        assert_eq!(focus[2], [true, false]);
+    }
+
+    #[test]
+    fn a_press_outside_the_popup_leaves_the_focus_where_the_press_put_it() {
+        let on_space = focus_after(vec![
+            vec![],
+            click((10.0, 10.0), 0),
+            click((390.0, 390.0), 1000),
+        ]);
+        assert_eq!(on_space[2], [false, false]);
+        let on_box = focus_after(vec![
+            vec![],
+            click((10.0, 10.0), 0),
+            click((320.0, 360.0), 1000),
+        ]);
+        assert_eq!(on_box[2], [false, true]);
     }
 
     #[test]

@@ -101,6 +101,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - Tab and Shift+Tab move a dialog's selection to the next or the previous choice, round from the last to the first.
 - A command has an id beside its title. The id is a dotted name such as `pane.zoom`. `Ui::command` takes the id first, as in `ui.command("file.open", "Open a file", Some("ctrl+o"))`. The `[keys]` table of the settings binds chords by id. una reads the name of a table nested under `[keys]`, with a dot, as the start of each id in it, so `zoom = "ctrl+z"` under `[keys.pane]` binds `pane.zoom`. una's pane commands have ids under `pane.`, and the palette's own command is `palette.open`. The palette still shows titles alone. A debug build panics on a second command with the same id, and two commands may share a title. This breaks every call to `Ui::command`. A `[keys]` entry written by title no longer binds anything, and una gives no warning for it.
 - A left press on empty space, padding, a label or any other box that is neither clickable nor focusable clears the focus. A number being typed sets its value then, as on any move of the focus. A press on a button or another clickable box that takes no focus leaves the focus where it was. A press on a box on `Layer::Popup` or higher keeps the focus too. So does any press while `Layer::Modal` has boxes.
+- The colour picker gives the focus back to its swatch only when its popup closes on Escape or on a click on the swatch. When a press outside closes the popup, the focus stays where that press put it.
 
 ### Removed
 
