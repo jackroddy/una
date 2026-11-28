@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use super::{Flow, Id, Length, Look, Node, Span, Spec, Ui, hash};
 use crate::grid::{Point, Rect, Size};
+use crate::input::Cursor;
 use crate::panes::Axis;
 use crate::scene::Face;
 use crate::surface::{self, Asked, Buffer, Placement, Surface, SurfaceFrame, SurfaceSignal};
@@ -12,6 +13,9 @@ use crate::theme::Rgba;
 pub(super) struct Shown {
     number: u64,
     asked: Arc<Mutex<Asked>>,
+
+    /// The pointer's shape over the pane, or `None` to hide it.
+    pub cursor: Option<Cursor>,
 
     /// Where the pane's surface goes, once the frame is laid out.
     pub placement: Option<Placement>,
@@ -41,6 +45,7 @@ impl Ui {
         self.boxes[index].surface = Some(Shown {
             number: surface.number(),
             asked: surface.asked(),
+            cursor: surface.cursor(),
             placement: None,
         });
 
@@ -235,6 +240,7 @@ fn clip_region(boxes: &[Node], i: usize) -> Rect {
 mod tests {
     use super::super::test::{self, frames};
     use crate::grid::{Point, Rect, Size};
+    use crate::input::Cursor;
     use crate::scene::Face;
     use crate::scene::Shape;
     use crate::surface::{Buffer, Format, Surface};
@@ -265,6 +271,41 @@ mod tests {
             ..Spec::default()
         });
         ui.surface(surface)
+    }
+
+    fn cursors_over_bar_then_pane(surface: &mut Surface) -> Vec<Option<Option<Cursor>>> {
+        let steps = vec![
+            (0, vec![crate::Event::PointerMoved { at: (50.0, 10.0) }]),
+            (10, vec![crate::Event::PointerMoved { at: (50.0, 60.0) }]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            pane(ui, surface);
+        });
+        frames.iter().map(|frame| frame.requests.cursor).collect()
+    }
+
+    #[test]
+    fn the_pointer_over_a_pane_is_the_default_until_the_app_sets_one() {
+        let mut surface = Surface::new();
+        assert_eq!(
+            cursors_over_bar_then_pane(&mut surface),
+            [Some(Some(Cursor::Default)), Some(Some(Cursor::Default))]
+        );
+        surface.set_cursor(Some(Cursor::ZoomIn));
+        assert_eq!(
+            cursors_over_bar_then_pane(&mut surface),
+            [Some(Some(Cursor::Default)), Some(Some(Cursor::ZoomIn))]
+        );
+    }
+
+    #[test]
+    fn a_pane_set_to_no_cursor_hides_the_pointer_only_over_it() {
+        let mut surface = Surface::new();
+        surface.set_cursor(None);
+        assert_eq!(
+            cursors_over_bar_then_pane(&mut surface),
+            [Some(Some(Cursor::Default)), Some(None)]
+        );
     }
 
     #[test]

@@ -220,23 +220,107 @@ pub enum Button {
     Other(u32),
 }
 
-/// The shape of the pointer.
+/// The shape of the pointer, one for each name of the cursor-shape
+/// protocol.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cursor {
     Default,
+    ContextMenu,
+    Help,
     Pointer,
+    Progress,
+    Wait,
+    Cell,
+    Crosshair,
     Text,
+    VerticalText,
+    Alias,
+    Copy,
+    Move,
+    NoDrop,
+    NotAllowed,
     Grab,
     Grabbing,
+    EastResize,
+    NorthResize,
+    NorthEastResize,
+    NorthWestResize,
+    SouthResize,
+    SouthEastResize,
+    SouthWestResize,
+    WestResize,
+    EastWestResize,
+    NorthSouthResize,
+    NorthEastSouthWestResize,
+    NorthWestSouthEastResize,
     ColumnResize,
     RowResize,
-    Move,
-    NotAllowed,
+    AllScroll,
+    ZoomIn,
+    ZoomOut,
 }
+
+impl Cursor {
+    /// The shape the cursor-shape protocol names `name`, as "zoom-in".
+    pub fn from_name(name: &str) -> Option<Cursor> {
+        let named = CURSOR_NAMES.iter().find(|(named, _)| *named == name);
+        named.map(|&(_, cursor)| cursor)
+    }
+}
+
+pub(crate) const CURSOR_NAMES: [(&str, Cursor); 34] = [
+    ("default", Cursor::Default),
+    ("context-menu", Cursor::ContextMenu),
+    ("help", Cursor::Help),
+    ("pointer", Cursor::Pointer),
+    ("progress", Cursor::Progress),
+    ("wait", Cursor::Wait),
+    ("cell", Cursor::Cell),
+    ("crosshair", Cursor::Crosshair),
+    ("text", Cursor::Text),
+    ("vertical-text", Cursor::VerticalText),
+    ("alias", Cursor::Alias),
+    ("copy", Cursor::Copy),
+    ("move", Cursor::Move),
+    ("no-drop", Cursor::NoDrop),
+    ("not-allowed", Cursor::NotAllowed),
+    ("grab", Cursor::Grab),
+    ("grabbing", Cursor::Grabbing),
+    ("e-resize", Cursor::EastResize),
+    ("n-resize", Cursor::NorthResize),
+    ("ne-resize", Cursor::NorthEastResize),
+    ("nw-resize", Cursor::NorthWestResize),
+    ("s-resize", Cursor::SouthResize),
+    ("se-resize", Cursor::SouthEastResize),
+    ("sw-resize", Cursor::SouthWestResize),
+    ("w-resize", Cursor::WestResize),
+    ("ew-resize", Cursor::EastWestResize),
+    ("ns-resize", Cursor::NorthSouthResize),
+    ("nesw-resize", Cursor::NorthEastSouthWestResize),
+    ("nwse-resize", Cursor::NorthWestSouthEastResize),
+    ("col-resize", Cursor::ColumnResize),
+    ("row-resize", Cursor::RowResize),
+    ("all-scroll", Cursor::AllScroll),
+    ("zoom-in", Cursor::ZoomIn),
+    ("zoom-out", Cursor::ZoomOut),
+];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_cursor_name_round_trips_through_from_name() {
+        for (name, cursor) in CURSOR_NAMES {
+            assert_eq!(Cursor::from_name(name), Some(cursor));
+        }
+    }
+
+    #[test]
+    fn a_name_the_protocol_lacks_is_no_cursor() {
+        assert_eq!(Cursor::from_name("zoom"), None);
+        assert_eq!(Cursor::from_name("Default"), None);
+    }
 
     fn chord(ctrl: bool, shift: bool, alt: bool, logo: bool, key: Key) -> Chord {
         Chord {

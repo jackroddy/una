@@ -1074,7 +1074,7 @@ mod tests {
             changed,
             [false, false, false, true, false, false, false, false, false]
         );
-        assert_eq!(frames[1].requests.cursor, Some(Cursor::ColumnResize));
+        assert_eq!(frames[1].requests.cursor, Some(Some(Cursor::ColumnResize)));
         assert_eq!(tree.focused, 1);
     }
 

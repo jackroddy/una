@@ -7,6 +7,7 @@ use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
 use crate::grid::Rect;
+use crate::input::Cursor;
 use crate::text::Glyph;
 use crate::theme::Rgba;
 use crate::ui::Signal;
@@ -234,6 +235,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Surface {
     number: u64,
     asked: Arc<Mutex<Asked>>,
+    cursor: Option<Cursor>,
 }
 
 /// What the app last asked of a surface.
@@ -261,6 +263,7 @@ impl Surface {
         Surface {
             number: NEXT_NUMBER.fetch_add(1, Ordering::Relaxed),
             asked: Arc::default(),
+            cursor: Some(Cursor::Default),
         }
     }
 
@@ -274,6 +277,16 @@ impl Surface {
     /// Which part of the buffer fills the pane, in buffer pixels.
     pub fn view(&mut self, x: f64, y: f64, width: f64, height: f64) {
         lock(&self.asked).view = Some([x, y, width, height]);
+    }
+
+    /// Shows `cursor` while the pointer is over the pane, or hides the
+    /// pointer there for `None`, from the next frame on.
+    pub fn set_cursor(&mut self, cursor: Option<Cursor>) {
+        self.cursor = cursor;
+    }
+
+    pub(crate) fn cursor(&self) -> Option<Cursor> {
+        self.cursor
     }
 
     pub(crate) fn number(&self) -> u64 {

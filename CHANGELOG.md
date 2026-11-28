@@ -22,11 +22,15 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Ui::drag`, `Ui::dragging` and `Ui::dropped`, a drag that carries a payload of any type from one box to another. `Ui::drag` starts the drag once its box is held and the pointer has moved half a cell from the press. `Ui::dragging` returns the payload while the drag goes on, if it has the type asked for. `Ui::dropped` makes a box a drop site for one type and returns the payload dropped on it. While a drag of that type is over the site, the site's signal is hovered and the site takes its hovered look. A drop outside any site drops nothing. una passes a drop through the boxes on `Layer::Tooltip`, so an app can draw a ghost there under the pointer. `examples/drag.rs` reorders a list by dragging its rows.
 - Files dragged from another app, such as a file manager. una reads them from the Wayland data device as a list of `file:` URIs and turns each one on this machine into a path. While the drag is over the window, `Ui::dragging::<Vec<PathBuf>>()` returns the paths, and `Ui::dropped` gives them to the drop site under the drop. una takes every such drop as a copy, so a drop outside any site leaves the other app's files alone. `Event::DragEntered`, `Event::DragLeft` and `Event::Dropped` carry the drag to the frame. `examples/drag.rs` lists the files dropped on it.
 - An empty chord in `[keys]` unbinds a command, so `zoom = ""` under `[keys.pane]` leaves `pane.zoom` with no chord.
+- `Cursor::from_name`, which returns the `Cursor` that the cursor-shape protocol names with a text such as "zoom-in", or `None` for a name the protocol lacks.
+- `Surface::set_cursor`, which sets the pointer's shape while the pointer is over the pane. `None` hides the pointer there. The shape holds until the app sets another. A pane whose app sets none shows `Cursor::Default`. `examples/cursors.rs` steps through every shape over a pane and hides the pointer there.
 
 ### Changed
 
 - `Settings::keys` and `Ui::set_chords` hold an `Option<Chord>` for each command id, with `None` for a command the settings unbind.
 - `Ui::list` and `Ui::tree` take their height as a `Length` in place of a count of rows. `Length::Cells(n)` is n rows, `Length::Text` is one row and `Length::Children` is every row. A list of `Length::Fill` height fills the height its parent gives it, and builds only the rows in view.
+- `Cursor` has a variant for each of the 34 shapes the cursor-shape protocol names, such as `Crosshair`, `Wait` and `ZoomIn`. When the compositor does not offer `wp_cursor_shape_v1`, una looks each one up in the cursor theme by its name.
+- `Requests::cursor` is an `Option<Option<Cursor>>`, and `Some(None)` hides the pointer.
 
 ### Removed
 

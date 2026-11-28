@@ -424,16 +424,22 @@ impl Route {
         }
     }
 
-    /// The pointer's shape over `tree`, while the pointer is in the window.
-    pub fn cursor(&self, tree: &Tree) -> Option<Cursor> {
+    /// The pointer's shape over `tree`, or `None` where it is hidden,
+    /// while the pointer is in the window.
+    pub fn cursor(&self, tree: &Tree) -> Option<Option<Cursor>> {
         self.pointer?;
         let over = if self.capture != Id::NONE {
             self.capture
         } else {
             self.hot
         };
-        let cursor = tree.find(over).and_then(|node| node.cursor);
-        Some(cursor.unwrap_or(Cursor::Default))
+        let Some(node) = tree.find(over) else {
+            return Some(Some(Cursor::Default));
+        };
+        if let Some(shown) = &node.surface {
+            return Some(shown.cursor);
+        }
+        Some(Some(node.cursor.unwrap_or(Cursor::Default)))
     }
 }
 
@@ -1017,11 +1023,16 @@ mod tests {
                 ..button(ui, "field")
             });
         });
-        let cursors: Vec<Option<Cursor>> =
+        let cursors: Vec<Option<Option<Cursor>>> =
             frames.iter().map(|frame| frame.requests.cursor).collect();
         assert_eq!(
             cursors,
-            [None, Some(Cursor::Text), Some(Cursor::Default), None]
+            [
+                None,
+                Some(Some(Cursor::Text)),
+                Some(Some(Cursor::Default)),
+                None
+            ]
         );
     }
 }

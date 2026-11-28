@@ -108,8 +108,9 @@ pub(crate) struct Window {
     held: Held,
     pinches: Pinches,
 
-    /// The pointer's shape, set again each time the pointer enters.
-    cursor: Cursor,
+    /// The pointer's shape, or `None` while it is hidden, set again each
+    /// time the pointer enters.
+    cursor: Option<Cursor>,
     selections: Selections,
     text_input: TextInput,
     shortcuts: Shortcuts,
@@ -184,7 +185,7 @@ impl Window {
             pointer: None,
             held: Held::default(),
             pinches,
-            cursor: Cursor::Default,
+            cursor: Some(Cursor::Default),
             selections,
             text_input,
             shortcuts,
@@ -284,7 +285,7 @@ impl Window {
         self.selections.set_primary(&self.queue, text);
     }
 
-    pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
+    pub(crate) fn set_cursor(&mut self, cursor: Option<Cursor>) {
         if cursor != self.cursor {
             self.cursor = cursor;
             self.show_cursor();
@@ -292,9 +293,13 @@ impl Window {
     }
 
     fn show_cursor(&self) {
-        if let Some(pointer) = &self.pointer {
+        let Some(pointer) = &self.pointer else {
+            return;
+        };
+        match self.cursor {
             // a theme that lacks the shape leaves the last one showing
-            let _ = pointer.set_cursor(&self.connection, cursor_icon(self.cursor));
+            Some(cursor) => _ = pointer.set_cursor(&self.connection, cursor_icon(cursor)),
+            None => _ = pointer.hide_cursor(),
         }
     }
 
@@ -503,14 +508,39 @@ fn button(code: u32) -> Button {
 fn cursor_icon(cursor: Cursor) -> CursorIcon {
     match cursor {
         Cursor::Default => CursorIcon::Default,
+        Cursor::ContextMenu => CursorIcon::ContextMenu,
+        Cursor::Help => CursorIcon::Help,
         Cursor::Pointer => CursorIcon::Pointer,
+        Cursor::Progress => CursorIcon::Progress,
+        Cursor::Wait => CursorIcon::Wait,
+        Cursor::Cell => CursorIcon::Cell,
+        Cursor::Crosshair => CursorIcon::Crosshair,
         Cursor::Text => CursorIcon::Text,
+        Cursor::VerticalText => CursorIcon::VerticalText,
+        Cursor::Alias => CursorIcon::Alias,
+        Cursor::Copy => CursorIcon::Copy,
+        Cursor::Move => CursorIcon::Move,
+        Cursor::NoDrop => CursorIcon::NoDrop,
+        Cursor::NotAllowed => CursorIcon::NotAllowed,
         Cursor::Grab => CursorIcon::Grab,
         Cursor::Grabbing => CursorIcon::Grabbing,
+        Cursor::EastResize => CursorIcon::EResize,
+        Cursor::NorthResize => CursorIcon::NResize,
+        Cursor::NorthEastResize => CursorIcon::NeResize,
+        Cursor::NorthWestResize => CursorIcon::NwResize,
+        Cursor::SouthResize => CursorIcon::SResize,
+        Cursor::SouthEastResize => CursorIcon::SeResize,
+        Cursor::SouthWestResize => CursorIcon::SwResize,
+        Cursor::WestResize => CursorIcon::WResize,
+        Cursor::EastWestResize => CursorIcon::EwResize,
+        Cursor::NorthSouthResize => CursorIcon::NsResize,
+        Cursor::NorthEastSouthWestResize => CursorIcon::NeswResize,
+        Cursor::NorthWestSouthEastResize => CursorIcon::NwseResize,
         Cursor::ColumnResize => CursorIcon::ColResize,
         Cursor::RowResize => CursorIcon::RowResize,
-        Cursor::Move => CursorIcon::Move,
-        Cursor::NotAllowed => CursorIcon::NotAllowed,
+        Cursor::AllScroll => CursorIcon::AllScroll,
+        Cursor::ZoomIn => CursorIcon::ZoomIn,
+        Cursor::ZoomOut => CursorIcon::ZoomOut,
     }
 }
 
@@ -1050,6 +1080,14 @@ impl Dispatch2<WpFractionalScaleV1, Window> for FractionalScale {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::CURSOR_NAMES;
+
+    #[test]
+    fn every_cursor_maps_to_the_icon_of_its_protocol_name() {
+        for (name, cursor) in CURSOR_NAMES {
+            assert_eq!(cursor_icon(cursor).name(), name);
+        }
+    }
 
     fn shown() -> Pacing {
         let mut pacing = Pacing {

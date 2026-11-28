@@ -270,7 +270,8 @@ pub struct FrameInput {
 /// What the frame wants from the window. The loop reads it after `end`.
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Requests {
-    pub cursor: Option<Cursor>,
+    /// The pointer's shape, or `Some(None)` to hide the pointer.
+    pub cursor: Option<Option<Cursor>>,
     pub title: Option<String>,
 
     /// Another frame is wanted at once, as while something animates.
