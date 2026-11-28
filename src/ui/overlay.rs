@@ -1,3 +1,5 @@
+use std::hash::Hash;
+
 use super::widgets::click_or_key;
 use super::{Align, Flow, Id, Layer, Length, Look, Signal, Spec, Style, Ui, hash};
 use crate::grid::{Point, Rect, Size};
@@ -665,6 +667,32 @@ impl Ui {
         self.layer(Layer::Tooltip, |ui| {
             ui.leaf(spec);
         });
+    }
+
+    /// `tooltip` for the part of the box at `part`, in pixels inside the
+    /// box. Each `key` is a tooltip of its own, which rests and shows apart.
+    pub fn tooltip_part(&mut self, signal: Signal, part: Rect, key: impl Hash, text: &str) {
+        let over = signal.at.is_some_and(|(x, y)| part.contains(x, y));
+        let id = if signal.id == Id::NONE {
+            Id::NONE
+        } else {
+            Id(hash(signal.id.0, key).max(1))
+        };
+        let rect = Rect {
+            x: signal.rect.x + part.x,
+            y: signal.rect.y + part.y,
+            ..part
+        };
+        let hovered = signal.hovered && over;
+        self.tooltip(
+            Signal {
+                id,
+                rect,
+                hovered,
+                ..signal
+            },
+            text,
+        );
     }
 
     /// A box at `rect` with the style's shadow under it, its fill and
@@ -1479,5 +1507,39 @@ mod tests {
         assert_eq!(frames[2].requests.wake_at, Some(800));
         assert!(!frames[3].shows("Saves the file"));
         assert!(frames[4].shows("Saves the file"));
+    }
+
+    #[test]
+    fn each_part_of_a_box_has_its_own_tooltip_below_that_part() {
+        let steps = vec![
+            (0, vec![]),
+            (10, vec![move_to((50.0, 110.0))]),
+            (600, vec![]),
+            (700, vec![move_to((150.0, 110.0))]),
+            (1300, vec![]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            let id = ui.id("bar");
+            let signal = ui.leaf(Spec {
+                id,
+                width: Length::Px(200),
+                height: Length::Px(20),
+                float: Some(Point { x: 0, y: 100 }),
+                click: true,
+                ..Spec::default()
+            });
+            for (index, x) in [0, 100].into_iter().enumerate() {
+                let part = rect(x, 0, 100, 20);
+                ui.tooltip_part(signal, part, index, &format!("section {index}"));
+            }
+        });
+        assert!(!frames[1].shows("section 0"));
+        let shown = frames[2].rect_of("section 0");
+        assert_eq!((shown.x, shown.y), (0, 120));
+        assert!(!frames[2].shows("section 1"));
+        assert!(!frames[3].shows("section 0"));
+        assert!(!frames[3].shows("section 1"));
+        let shown = frames[4].rect_of("section 1");
+        assert_eq!((shown.x, shown.y), (100, 120));
     }
 }
