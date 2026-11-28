@@ -23,7 +23,7 @@ pub use grid::{CellRect, Point, Rect, Size, scaled};
 pub use image::Image;
 pub use input::{Button, Chord, Cursor, Event, Key, KeyEvent, Modifier, Mods};
 pub use paint::Painter;
-pub use panes::{Axis, Boundary, ContentId, Direction, Drop, Node, Pane, PaneTree, Side, Tab};
+pub use panes::{Axis, ContentId, Direction, Drop, Node, Pane, PaneTree, Side, Tab};
 pub use picker::{PickFile, PickMode, Picked};
 pub use scene::{Face, Filter, ImageId, Scene, Shape};
 pub use surface::{Buffer, Format, Surface, SurfaceSignal};

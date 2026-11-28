@@ -143,7 +143,7 @@ pub enum Drop {
     Edge(Side),
 }
 
-pub struct Boundary {
+pub(crate) struct Boundary {
     /// The way down the tree to the split, `true` for its second side.
     pub(crate) path: Vec<bool>,
     pub(crate) axis: Axis,

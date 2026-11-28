@@ -25,6 +25,10 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Settings::keys` and `Ui::set_chords` hold an `Option<Chord>` for each command id, with `None` for a command the settings unbind.
 - `Ui::list` and `Ui::tree` take their height as a `Length` in place of a count of rows. `Length::Cells(n)` is n rows, `Length::Text` is one row and `Length::Children` is every row. A list of `Length::Fill` height fills the height its parent gives it, and builds only the rows in view.
 
+### Removed
+
+- `una::Boundary` is no longer exported. Its fields and every method that takes or returns it were already private to una, so nothing an app could reach used it.
+
 ### Fixed
 
 - A box sized by its children, such as `Ui::column`, fills its parent as `Fill(1)` would while one of its children fills. Before, a `Fill` box inside a column shrank to its own children, so a list of `Fill` height in a column showed no rows. A floating box, such as the content of `Ui::scroll`, stays sized by its children.
