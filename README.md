@@ -4,30 +4,33 @@
 
 ## about
 
-una is a UI kit for Wayland apps that should look and feel alike. It gives
-an app one window, laid out on a monospace grid, with:
+una is a windowing and UI kit for Wayland. It gives your app one window and
+splits it into panes, the way a tiling window manager splits a screen. A
+pane holds una's widgets or a Wayland subsurface that your app renders to
+directly. Panes can split, move, zoom, and hold tabs.
 
-- panes that split, resize, move, zoom and hold tabs
-- buttons, toggles, labels, tabs, one-line text fields and lists of any length
+una's widgets include:
+
+- buttons, toggles, labels, tabs, images and a spinner
+- text fields of one line or many, number boxes and colour pickers
+- lists and trees of any length
 - menus, dropdowns, dialogs and tooltips
-- commands with key chords, and a command palette that lists them
-- panes whose pixels the app makes itself
-
-The app draws what goes inside each pane. Every una app shares one settings
-file and takes its colours from the current Omarchy theme.
+- a file picker
+- a command palette
 
 ![the gallery example: a top bar, a pane with a text field, a dropdown and a long list, a pane drawing the Mandelbrot set, and a pane listing events](assets/gallery.png)
 
 ## dependencies
 
-una runs on Wayland only. The compositor has to offer `wl_compositor`,
-`xdg_wm_base`, `wl_shm`, `wl_subcompositor` and `wp_viewporter`. una also
-uses `wp_fractional_scale_v1`, `xdg-decoration`, `wp_cursor_shape` and
-`text-input-v3` when the compositor offers them.
+una runs on Wayland only. The compositor has to offer `wl_compositor` at
+version 4 or later, `xdg_wm_base`, `wl_shm`, `wl_subcompositor` and
+`wp_viewporter`. una also uses `wp_fractional_scale_v1`, `xdg-decoration`,
+`wp_cursor_shape`, `text-input-v3` and `zwp_pointer_gestures_v1` when the
+compositor offers them.
 
 You'll also need EGL with OpenGL ES 3, libxkbcommon, and a monospace font.
-The default font is JetBrainsMono Nerd Font, and una falls back to any
-installed monospace font when it isn't there.
+The default font is JetBrainsMono Nerd Font. When a font lacks a character,
+una takes it from another installed font.
 
 una has been tested on Hyprland 0.56.2.
 
@@ -49,8 +52,8 @@ To run the examples, clone the repository and run one by name:
 
 `App::new` opens the window, and `App::run` calls your closure once a frame
 with a `Ui`. You build the whole window again in each frame, from functions
-on `Ui`. A widget returns a `Signal`, such as whether a button was clicked,
-and your app keeps its own state:
+on `Ui`. A widget returns a `Signal`, such as whether a button was clicked.
+Your app keeps its own state:
 
 ```rust
 fn main() {
@@ -69,28 +72,31 @@ fn main() {
 
     cargo run --example hello
 
-`examples/widgets.rs` uses every widget, along with menus, a dialog and
-tooltips. It also declares commands with `Ui::command`, which returns true in
-the frame where its command runs. A command runs from its key chord, or from
-the command palette that Ctrl+Shift+P opens.
+`examples/widgets.rs` uses the buttons, toggles, tabs, a text field, a list,
+menus, a dialog and tooltips. `examples/gallery.rs` adds a number box, a
+colour picker, a text box of many lines and a spinner. `examples/tree.rs`
+shows a tree of 10,000 rows.
+
+`examples/widgets.rs` also declares commands with `Ui::command`, which
+returns true in the frame where its command runs. A command runs from its
+key chord, or from the command palette that Ctrl+Shift+P opens.
 
 ### splitting the window into panes
 
 A `PaneTree` holds the panes and their tabs. `Ui::panes` draws the tree and
-calls your closure for each pane, with a `PanePart` naming the part to
-build: the pane's content or its bar. It returns a `PanesSignal`, which holds
-whether the panes changed shape and which pane the user asked to close:
+calls your closure for each pane. The closure gets a `PanePart`, which says
+whether to build the pane's content or its bar. `Ui::panes` returns a `PanesSignal`, whose
+`close` names the pane the user asked to close:
 
 ```rust
 use una::{CellRect, ContentId, PanePart, PaneTree, Tab};
 
 fn main() {
     let app = una::App::new("panes").unwrap();
-    let mut tree = PaneTree::new(CellRect::EMPTY, "notes".to_string());
-    let code = tree.add_beside(0, "code".to_string());
-    let log = tree.add_beside(code, "log".to_string());
-    let pane = tree.pane_mut(code).unwrap();
-    for (index, label) in ["main.rs", "lib.rs"].into_iter().enumerate() {
+    let mut tree = PaneTree::new(CellRect::EMPTY, "left".to_string());
+    let right = tree.add_beside(0, "right".to_string());
+    let pane = tree.pane_mut(right).unwrap();
+    for (index, label) in ["one", "two"].into_iter().enumerate() {
         let content = ContentId(index as u64);
         pane.add_tab(
             index,
@@ -100,37 +106,19 @@ fn main() {
             },
         );
     }
-    let mut changes = 0;
-    let mut closed: Vec<String> = Vec::new();
     app.run(|ui| {
         let signal = ui.panes(&mut tree, |ui, pane, part| match part {
-            PanePart::Bar if pane.id == log => {
-                if ui.icon_button(ui.id("clear"), '\u{f01b4}').clicked {
-                    changes = 0;
-                    closed.clear();
-                }
-            }
             PanePart::Bar => {}
-            PanePart::Content if pane.id == log => {
-                ui.label(&format!("the panes changed shape {changes} times"));
-                for name in &closed {
-                    ui.label(&format!("closed {name}"));
-                }
-            }
             PanePart::Content => {
                 let shown = match pane.content() {
-                    Some(ContentId(0)) => "fn main() {}",
-                    Some(_) => "pub fn lib() {}",
-                    None => "Drag a name to move a pane.",
+                    Some(ContentId(0)) => "this is tab one",
+                    Some(_) => "this is tab two",
+                    None => "this pane has no tabs",
                 };
                 ui.label(shown);
             }
         });
-        if signal.changed {
-            changes += 1;
-        }
         if let Some(id) = signal.close {
-            closed.extend(tree.pane(id).map(|pane| pane.name.clone()));
             tree.remove(id);
         }
     });
@@ -183,50 +171,57 @@ fn main() {
 }
 ```
 
-### drawing a pane's pixels yourself
+### drawing inside a box in pixels
 
-A `Surface` is a pane whose pixels your app makes. You fill a `Buffer` in shared memory, on any thread, and hand it
-to `Surface::present`. `Ui::surface` shows the surface in a box. It returns
-the pane's size in pixels, and the clicks, drags and wheel turns on the
-pane. `Surface::view` pans and zooms the buffer you last presented.
+Some things don't fit on the cell grid, such as a gradient or a playhead
+that sits between two cells. `Ui::draw` takes a box's id and a closure that
+pushes `Scene` shapes inside the box's rectangle, clipped to it.
+`examples/timebar.rs` draws a time bar this way, with a playhead that
+follows the pointer by the pixel:
+
+    cargo run --example timebar
+
+### rendering to a subsurface
+
+A `Surface` is a pane backed by a Wayland subsurface that your app renders
+to directly. You fill a `Buffer` in
+shared memory, on any thread, and hand it to `Surface::present`.
+`Ui::surface` shows the surface in a box. It returns the pane's size in
+pixels and the pointer input on it, such as clicks, drags, wheel turns and
+touchpad pinches. `Surface::view`
+pans and zooms the buffer you last presented.
 
 `examples/canvas.rs` draws a checkerboard of single pixels that you can pan
-and zoom. In `examples/gallery.rs`, a worker thread draws the Mandelbrot set
-and calls `Waker::wake` to ask the window for a new frame.
+and zoom. In `examples/gallery.rs`, a worker thread renders the Mandelbrot set. When
+a buffer is ready, the thread calls `Waker::wake`, which runs a new frame
+on the window's loop.
 
 The rest of the API is documented in the code. `cargo doc --open` builds the
 docs.
 
-## settings and colours
+## settings
 
 Every una app reads its settings from `una/una.toml` under
 `$XDG_CONFIG_HOME`, or under `~/.config` when that's unset. una reads the
 file again when it changes.
 
-| key | default | what it sets |
-|---|---|---|
-| `font` | `"JetBrainsMono Nerd Font"` | the font family |
-| `size` | `14` | the text size in pixels, at a scale of 1 |
-| `large_size` | `20` | the text size of dialogs and the command palette |
-| `pane_modifier` | `"ctrl"` | the key held to show the pane bars and drag a pane: `ctrl`, `alt`, `super` or `shift` |
-| `[keys]` | none | a command's title and the chord to run it, such as `"Zoom the pane" = "ctrl+z"` |
+This file sets every key to its default and gives one command a chord:
 
-A chord in `[keys]` replaces the one the app gives the command.
+```toml
+# the font family
+font = "JetBrainsMono Nerd Font"
+# the text size in pixels, at a scale of 1
+size = 14
+# the text size of dialogs and the command palette
+large_size = 20
+# the key held to show the pane bars and drag a pane: ctrl, alt, super or shift
+pane_modifier = "ctrl"
 
-una takes its colours from the current Omarchy theme, which it reads from
-`omarchy/current/theme/colors.toml` under `$XDG_STATE_HOME`, or under
-`~/.local/state` when that's unset. It follows
-changes to that file too. Without one, una uses its own built-in colours.
+[keys]
+"Zoom the pane" = "ctrl+z"
+```
 
-## what isn't done yet
-
-- An app has one window.
-- There's no tree, table, multi-line text entry, styled text view or image
-  widget yet.
-- An app-drawn pane only takes buffers in shared memory, filled on the CPU.
-  It can't take a dmabuf or draw through the GPU.
-- Text from an input method goes to a text field, and an app-drawn pane
-  gets none.
+A chord in `[keys]` replaces the default.
 
 ## license
 
