@@ -137,7 +137,7 @@ impl Chord {
 }
 
 /// The keys written by name in a chord, other than F1 to F12.
-const KEY_NAMES: [(&str, Key); 14] = [
+const KEY_NAMES: [(&str, Key); 15] = [
     ("enter", Key::Enter),
     ("escape", Key::Escape),
     ("tab", Key::Tab),
@@ -152,6 +152,7 @@ const KEY_NAMES: [(&str, Key); 14] = [
     ("end", Key::End),
     ("pageup", Key::PageUp),
     ("pagedown", Key::PageDown),
+    ("plus", Key::Char('+')),
 ];
 
 fn parse_key(name: &str) -> Option<Key> {
@@ -179,6 +180,7 @@ impl fmt::Display for Chord {
             write!(f, "{name}+")?;
         }
         match self.key {
+            Key::Char('+') => f.write_str("plus"),
             Key::Char(character) => write!(f, "{character}"),
             Key::Function(number) => write!(f, "f{number}"),
             key => {
@@ -269,6 +271,7 @@ mod tests {
             ("end", Key::End),
             ("pageup", Key::PageUp),
             ("pagedown", Key::PageDown),
+            ("plus", Key::Char('+')),
             ("f1", Key::Function(1)),
             ("f12", Key::Function(12)),
         ];
@@ -300,6 +303,8 @@ mod tests {
             "x",
             "ctrl+pagedown",
             "shift+space",
+            "ctrl+plus",
+            "ctrl+shift+plus",
         ] {
             assert_eq!(Chord::parse(text).unwrap().to_string(), text);
         }

@@ -75,6 +75,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 ### Changed
 
+- A chord names the plus key as `plus`, as in `ctrl+plus`, and `Chord` writes it that way. The key reaches una unshifted, so Shift with `=` on a US layout matches `shift+=` and `plus` matches only the keypad's plus.
 - The menu's `Entry` is now `MenuEntry`, and `Entry` names a folder's entry.
 
 ## [0.1.0] - 2026-11-26
