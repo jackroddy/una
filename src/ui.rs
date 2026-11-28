@@ -271,6 +271,10 @@ pub struct Requests {
 
     /// Another frame is wanted at this time.
     pub wake_at: Option<u64>,
+
+    /// Another frame is to be painted at this time, and none built while
+    /// the window is hidden, as for an animation that steps slowly.
+    pub paint_at: Option<u64>,
     pub close: bool,
 
     /// Text to put on the clipboard.
@@ -992,6 +996,12 @@ impl Ui {
     pub fn wake_at(&mut self, ms: u64) {
         let wake_at = self.requests.wake_at.map_or(ms, |earlier| earlier.min(ms));
         self.requests.wake_at = Some(wake_at);
+    }
+
+    /// Asks for a frame to be painted at this time, for an animation.
+    pub(crate) fn paint_at(&mut self, ms: u64) {
+        let paint_at = self.requests.paint_at.map_or(ms, |earlier| earlier.min(ms));
+        self.requests.paint_at = Some(paint_at);
     }
 
     /// The text an input method is composing for the focused box.

@@ -11,6 +11,12 @@ use crate::theme::Palette;
 
 pub(super) const CLOSE_ICON: char = '\u{f0156}';
 
+/// The glyphs a spinner shows in turn, a dot circling a braille cell.
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// How long a spinner shows each glyph, so it turns once a second.
+const SPINNER_STEP_MS: u64 = 100;
+
 /// The corner radius of a tab's pill, for `scaled`.
 pub(super) const PILL_RADIUS: i32 = 4;
 
@@ -250,6 +256,17 @@ impl Ui {
     pub fn label(&mut self, text: &str) {
         let spec = self.row_box(text, self.style.face, 0);
         self.leaf(spec);
+    }
+
+    /// A box one cell wide that turns while it is built in each frame,
+    /// to show that the app is busy.
+    pub fn spinner(&mut self) {
+        let step = self.now_ms / SPINNER_STEP_MS;
+        let mut text = [0; 4];
+        let text = SPINNER[(step % SPINNER.len() as u64) as usize].encode_utf8(&mut text);
+        let spec = self.row_box(text, self.style.face, 0);
+        self.leaf(spec);
+        self.paint_at((step + 1) * SPINNER_STEP_MS);
     }
 
     /// A button holding `label`. Enter or Space on it while it has focus
@@ -705,6 +722,24 @@ mod tests {
         assert!(frame.scene.shapes.iter().any(
             |shape| matches!(shape, Shape::Text { at, text, .. } if text == "name" && at.y == 2)
         ));
+    }
+
+    #[test]
+    fn a_spinner_steps_to_the_next_glyph_each_tenth_of_a_second_and_asks_for_that_paint() {
+        let steps = vec![(0, vec![]), (99, vec![]), (100, vec![]), (1050, vec![])];
+        let frames = frames(WINDOW, steps, |ui| {
+            if ui.now_ms() < 1000 {
+                ui.spinner();
+            }
+        });
+        assert_eq!(frames[0].rect_of("⠋"), rect(0, 0, 10, 24));
+        assert_eq!(frames[1].requests.paint_at, Some(100));
+        frames[1].rect_of("⠋");
+        frames[2].rect_of("⠙");
+        assert_eq!(frames[2].requests.paint_at, Some(200));
+        assert!(!frames[2].requests.again);
+        assert_eq!(frames[2].requests.wake_at, None);
+        assert_eq!(frames[3].requests.paint_at, None);
     }
 
     #[test]

@@ -164,6 +164,11 @@ impl Gallery {
                     }
                 }
                 ui.space(Length::Fill(1));
+                if self.figure.drawing() {
+                    ui.spinner();
+                    ui.label("Drawing");
+                    ui.space(Length::Cells(2));
+                }
                 ui.toggle("Pointer moves", &mut self.events.pointer_moves);
                 ui.space(Length::Cells(1));
                 ui.toggle("Lock the widgets", &mut self.widgets.locked);
@@ -474,6 +479,11 @@ impl Figure {
             self.surface.present(buffer);
             self.shown = Some(job);
         }
+    }
+
+    /// Whether the worker has a job whose buffer is not shown yet.
+    fn drawing(&self) -> bool {
+        self.asked.is_some() && self.asked != self.shown
     }
 
     fn build(&mut self, ui: &mut Ui) {

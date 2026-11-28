@@ -114,10 +114,11 @@ impl App {
     pub fn run(mut self, mut frame: impl FnMut(&mut Ui)) {
         let mut painter: Option<Painter> = None;
         let mut wake_at: Option<u64> = None;
+        let mut paint_at: Option<u64> = None;
         let mut next_refresh = REFRESH_MS;
         loop {
             let now = self.now_ms();
-            let next = [wake_at, self.window.build_deadline()]
+            let next = [wake_at, paint_at, self.window.build_deadline()]
                 .into_iter()
                 .flatten()
                 .fold(next_refresh, u64::min);
@@ -133,6 +134,10 @@ impl App {
             if wake_at.is_some_and(|at| now >= at) {
                 wake_at = None;
                 self.window.request_frame();
+            }
+            if paint_at.is_some_and(|at| now >= at) {
+                paint_at = None;
+                self.window.request_paint();
             }
             let Some(due) = self.window.frame_due(now) else {
                 continue;
@@ -185,6 +190,9 @@ impl App {
             }
             if let Some(at) = requests.wake_at {
                 wake_at = Some(wake_at.map_or(at, |earlier| earlier.min(at)));
+            }
+            if let Some(at) = requests.paint_at {
+                paint_at = Some(paint_at.map_or(at, |earlier| earlier.min(at)));
             }
             if let Some(painter) = painter.as_mut().filter(|_| due == Due::Paint) {
                 self.paint(painter, &scene, size);
