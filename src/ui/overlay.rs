@@ -136,7 +136,7 @@ fn row_colors(palette: &Palette, row: &Row) -> (Option<Rgba>, Rgba, Rgba) {
 }
 
 /// `size` at `at`, moved left and up as far as it takes to fit in `window`.
-fn inside(at: Point, size: Size, window: Size) -> Rect {
+pub(super) fn inside(at: Point, size: Size, window: Size) -> Rect {
     Rect {
         x: at.x.min(window.width - size.width).max(0),
         y: at.y.min(window.height - size.height).max(0),

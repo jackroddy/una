@@ -8,8 +8,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use una::{
-    Answer, Buffer, CellRect, Choice, Event, Format, Length, MenuEntry, PanePart, PaneTree, Signal,
-    Spec, Style, Surface, Ui, Waker,
+    Answer, Buffer, CellRect, Choice, Event, Format, Length, MenuEntry, PanePart, PaneTree, Rgba,
+    Signal, Spec, Style, Surface, Ui, Waker,
 };
 
 const ROWS: usize = 100_000;
@@ -265,6 +265,7 @@ struct Widgets {
     locked: bool,
     name: String,
     width: f64,
+    color: Rgba,
     selected: usize,
     opened: Option<usize>,
 }
@@ -287,6 +288,11 @@ impl Widgets {
                     ui.label("Width");
                     ui.space(Length::Cells(1));
                     ui.number(ui.id("width"), &mut self.width, 0.0..=20.0, 0.25);
+                });
+                ui.row(|ui| {
+                    ui.label("Fill");
+                    ui.space(Length::Cells(1));
+                    ui.color(ui.id("fill"), &mut self.color);
                 });
                 let opened = match self.opened {
                     Some(row) => format!("opened row {row}"),

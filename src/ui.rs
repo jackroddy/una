@@ -14,6 +14,7 @@ use crate::theme::{Palette, Rgba, mix};
 
 mod bar;
 mod chrome;
+mod color;
 mod command;
 mod draw;
 mod field;
