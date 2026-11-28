@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::os::fd::AsFd;
 
 use smithay_client_toolkit::compositor::Region;
 use smithay_client_toolkit::dispatch2::Dispatch2;
@@ -9,11 +10,14 @@ use wayland_client::protocol::wl_shm;
 use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, QueueHandle};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use super::{Silent, Window};
-use crate::surface::{self, Buffer, Format, Memory, Placement, SurfaceFrame};
+use crate::surface::{
+    self, Buffer, Dmabuf, Format, Memory, Placement, Presented, Released, SurfaceFrame,
+};
 
 /// The subsurfaces of the app-drawn panes, by the number of their `Surface`.
 pub(super) struct Surfaces {
@@ -41,13 +45,23 @@ struct Pane {
     shown: Option<Placement>,
 }
 
-/// A buffer of pixels made into a `wl_buffer`.
+/// A buffer the app presented, made into a `wl_buffer`.
 struct Attached {
     wl_buffer: WlBuffer,
-    memory: Memory,
+    backing: Backing,
 
     /// The compositor holds the buffer, from its attach until its release.
     busy: bool,
+}
+
+/// What holds an `Attached` buffer's pixels.
+enum Backing {
+    Memory(Memory),
+
+    /// A dmabuf, with what runs when una drops it.
+    Dmabuf {
+        _released: Released,
+    },
 }
 
 impl Attached {
@@ -55,8 +69,10 @@ impl Attached {
     /// no longer reads it.
     fn destroy(self) {
         self.wl_buffer.destroy();
-        if !self.busy {
-            surface::recycle(self.memory);
+        if let Backing::Memory(memory) = self.backing
+            && !self.busy
+        {
+            surface::recycle(memory);
         }
     }
 }
@@ -99,13 +115,16 @@ impl Window {
 
     fn show_surface(&mut self, frame: SurfaceFrame) {
         if !self.surfaces.panes.contains_key(&frame.number) {
-            if frame.placement.is_none() && frame.buffer.is_none() {
+            if frame.placement.is_none() && frame.presented.is_none() {
                 return;
             }
             let pane = self.make_pane();
             self.surfaces.panes.insert(frame.number, pane);
         }
-        let attached = frame.buffer.map(|buffer| self.wl_buffer(buffer));
+        let attached = frame.presented.map(|presented| match presented {
+            Presented::Shm(buffer) => self.wl_buffer(buffer),
+            Presented::Dmabuf(dmabuf, released) => self.dmabuf_buffer(dmabuf, released),
+        });
         let pane = (self.surfaces.panes.get_mut(&frame.number)).expect("made above");
         if let Some(attached) = attached {
             if let Some(old) = pane.buffer.take() {
@@ -173,7 +192,38 @@ impl Window {
         pool.destroy();
         Some(Attached {
             wl_buffer,
-            memory,
+            backing: Backing::Memory(memory),
+            busy: false,
+        })
+    }
+
+    /// `dmabuf` as a `wl_buffer` on `zwp_linux_dmabuf_v1`, or `None` for an
+    /// empty one.
+    fn dmabuf_buffer(&self, dmabuf: Dmabuf, released: Released) -> Option<Attached> {
+        if dmabuf.width == 0 || dmabuf.height == 0 {
+            return None;
+        }
+        let params = self.dmabufs.state.create_params(&self.queue).ok()?;
+        for (index, plane) in dmabuf.planes.iter().enumerate() {
+            let fd = plane.fd.as_fd();
+            params.add(
+                fd,
+                index as u32,
+                plane.offset,
+                plane.stride,
+                dmabuf.modifier,
+            );
+        }
+        let (width, height) = (dmabuf.width as i32, dmabuf.height as i32);
+        let flags = zwp_linux_buffer_params_v1::Flags::empty();
+        let (wl_buffer, params) =
+            params.create_immed(width, height, dmabuf.format, flags, &self.queue);
+        params.destroy();
+        Some(Attached {
+            wl_buffer,
+            backing: Backing::Dmabuf {
+                _released: released,
+            },
             busy: false,
         })
     }

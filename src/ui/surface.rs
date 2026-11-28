@@ -176,7 +176,7 @@ impl Ui {
             .map(|shown| SurfaceFrame {
                 number: shown.number,
                 placement: shown.placement,
-                buffer: surface::lock(&shown.asked).buffer.take(),
+                presented: surface::lock(&shown.asked).presented.take(),
             })
             .collect()
     }
@@ -359,7 +359,7 @@ mod tests {
                 holes,
                 frames
                     .iter()
-                    .map(|frame| frame.buffer.is_some())
+                    .map(|frame| frame.presented.is_some())
                     .collect::<Vec<_>>(),
             ));
         }

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,6 +28,10 @@ static FREE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
 static DROPPED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 static NEXT_NUMBER: AtomicU64 = AtomicU64::new(1);
+
+/// The formats and modifiers the compositor accepts for a dmabuf, or
+/// `None` while it does not offer `zwp_linux_dmabuf_v1`.
+static DMABUF_FORMATS: Mutex<Option<Vec<(u32, u64)>>> = Mutex::new(None);
 
 /// The order of the bytes of one pixel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -147,6 +152,103 @@ impl Buffer {
     }
 }
 
+/// A buffer on the GPU, shared as a dmabuf.
+pub struct Dmabuf {
+    pub width: u32,
+    pub height: u32,
+
+    /// The DRM format code.
+    pub format: u32,
+    pub modifier: u64,
+    pub planes: Vec<Plane>,
+}
+
+/// One plane of a `Dmabuf`.
+pub struct Plane {
+    pub fd: OwnedFd,
+
+    /// The bytes from the start of the file to the plane's first pixel.
+    pub offset: u32,
+
+    /// The bytes from one row to the next.
+    pub stride: u32,
+}
+
+/// Why `Surface::present_dmabuf` refused a buffer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DmabufError {
+    /// The compositor does not offer `zwp_linux_dmabuf_v1`.
+    Missing,
+
+    /// The compositor does not accept the buffer's format with its
+    /// modifier. `App::dmabuf_formats` lists what it accepts.
+    Unsupported,
+
+    /// The buffer has no plane, or more than four.
+    Planes,
+}
+
+impl fmt::Display for DmabufError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            DmabufError::Missing => write!(f, "the compositor does not offer zwp_linux_dmabuf_v1"),
+            DmabufError::Unsupported => {
+                write!(
+                    f,
+                    "the compositor does not accept the dmabuf's format and modifier"
+                )
+            }
+            DmabufError::Planes => write!(f, "a dmabuf has one to four planes"),
+        }
+    }
+}
+
+impl std::error::Error for DmabufError {}
+
+/// Whether a compositor that accepts `formats`, or `None` for one without
+/// `zwp_linux_dmabuf_v1`, can show `dmabuf`.
+fn check(formats: Option<&[(u32, u64)]>, dmabuf: &Dmabuf) -> Result<(), DmabufError> {
+    let formats = formats.ok_or(DmabufError::Missing)?;
+    if !(1..=4).contains(&dmabuf.planes.len()) {
+        return Err(DmabufError::Planes);
+    }
+    if !formats.contains(&(dmabuf.format, dmabuf.modifier)) {
+        return Err(DmabufError::Unsupported);
+    }
+    Ok(())
+}
+
+/// Records the formats and modifiers the compositor accepts for a dmabuf.
+pub(crate) fn set_dmabuf_formats(formats: Vec<(u32, u64)>) {
+    *lock(&DMABUF_FORMATS) = Some(formats);
+}
+
+/// A buffer the app presented to a surface.
+pub(crate) enum Presented {
+    Shm(Buffer),
+    Dmabuf(Dmabuf, Released),
+}
+
+impl Presented {
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Presented::Shm(buffer) => buffer.size(),
+            Presented::Dmabuf(dmabuf, _) => (dmabuf.width, dmabuf.height),
+        }
+    }
+}
+
+/// What runs once una no longer shows a dmabuf, when this value drops.
+pub(crate) struct Released(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        if let Some(released) = self.0.take() {
+            released();
+        }
+    }
+}
+
 /// A mapped memory file.
 pub(crate) struct Memory {
     file: OwnedFd,
@@ -242,7 +344,7 @@ pub struct Surface {
 #[derive(Default)]
 pub(crate) struct Asked {
     /// The buffer waiting to be shown.
-    pub buffer: Option<Buffer>,
+    pub presented: Option<Presented>,
 
     /// The size of the buffer last presented.
     pub size: (u32, u32),
@@ -269,9 +371,39 @@ impl Surface {
 
     /// Shows `buffer` from the next frame on.
     pub fn present(&mut self, buffer: Buffer) {
+        self.replace(Presented::Shm(buffer));
+    }
+
+    /// Shows `dmabuf` from the next frame on, placed and viewed as a
+    /// `Buffer` is. una passes no fence, so the app submits its drawing
+    /// before it presents, and waits for it where the driver lacks
+    /// implicit sync. una runs `released` once the compositor has released
+    /// the buffer and una no longer shows it.
+    ///
+    /// # Errors
+    ///
+    /// When the compositor cannot take the buffer. una then drops
+    /// `released` without running it.
+    pub fn present_dmabuf(
+        &mut self,
+        dmabuf: Dmabuf,
+        released: impl FnOnce() + Send + 'static,
+    ) -> Result<(), DmabufError> {
+        check(lock(&DMABUF_FORMATS).as_deref(), &dmabuf)?;
+        let released = Released(Some(Box::new(released)));
+        self.replace(Presented::Dmabuf(dmabuf, released));
+        Ok(())
+    }
+
+    fn replace(&mut self, presented: Presented) {
         let mut asked = lock(&self.asked);
-        asked.size = buffer.size();
-        asked.buffer = Some(buffer);
+        asked.size = presented.size();
+        let old = asked.presented.replace(presented);
+
+        // the lock goes first, as dropping a dmabuf runs the app's
+        // released, which may present again
+        drop(asked);
+        drop(old);
     }
 
     /// Which part of the buffer fills the pane, in buffer pixels.
@@ -346,7 +478,7 @@ pub(crate) struct SurfaceFrame {
     pub placement: Option<Placement>,
 
     /// A buffer presented since the last frame.
-    pub buffer: Option<Buffer>,
+    pub presented: Option<Presented>,
 }
 
 /// The step a pane's surface is placed and sized in at `scale` 120ths, as
@@ -683,6 +815,60 @@ mod tests {
         drop(surface);
         assert!(take_dropped().contains(&number));
         assert!(!take_dropped().contains(&number));
+    }
+
+    fn dmabuf(format: u32, modifier: u64, planes: usize) -> Dmabuf {
+        let plane = || Plane {
+            fd: memfd_create("una-test", MemfdFlags::CLOEXEC).unwrap(),
+            offset: 0,
+            stride: 16,
+        };
+        Dmabuf {
+            width: 4,
+            height: 4,
+            format,
+            modifier,
+            planes: (0..planes).map(|_| plane()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_dmabuf_is_taken_only_in_a_format_and_modifier_the_compositor_accepts() {
+        let formats = [(1, 0), (2, 7)];
+        assert_eq!(check(Some(&formats), &dmabuf(2, 7, 1)), Ok(()));
+        assert_eq!(
+            check(Some(&formats), &dmabuf(2, 0, 1)),
+            Err(DmabufError::Unsupported)
+        );
+        assert_eq!(check(None, &dmabuf(1, 0, 1)), Err(DmabufError::Missing));
+    }
+
+    #[test]
+    fn a_dmabuf_without_a_plane_or_with_more_than_four_is_refused() {
+        let formats = [(1, 0)];
+        assert_eq!(
+            check(Some(&formats), &dmabuf(1, 0, 0)),
+            Err(DmabufError::Planes)
+        );
+        assert_eq!(check(Some(&formats), &dmabuf(1, 0, 4)), Ok(()));
+        assert_eq!(
+            check(Some(&formats), &dmabuf(1, 0, 5)),
+            Err(DmabufError::Planes)
+        );
+    }
+
+    #[test]
+    fn a_dmabuf_replaced_before_it_was_shown_runs_its_released() {
+        let ran = Arc::new(AtomicU64::new(0));
+        let mut surface = Surface::new();
+        let counter = ran.clone();
+        let released = Released(Some(Box::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        })));
+        surface.replace(Presented::Dmabuf(dmabuf(1, 0, 1), released));
+        assert_eq!(ran.load(Ordering::Relaxed), 0);
+        surface.present(Buffer::new(1, 1, Format::Rgba));
+        assert_eq!(ran.load(Ordering::Relaxed), 1);
     }
 
     /// A buffer of `width` by 1 pixels, each blue at half alpha.
