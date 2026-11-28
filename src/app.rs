@@ -100,6 +100,13 @@ impl App {
         self.window.set_title(title);
     }
 
+    /// Asks the compositor to pass every key chord to the window while it
+    /// has focus, or to take its own chords again. A compositor without
+    /// the protocol for it keeps its chords.
+    pub fn inhibit_shortcuts(&mut self, inhibit: bool) {
+        self.window.inhibit_shortcuts(inhibit);
+    }
+
     /// Lays `layer` over una's settings, now and after every reload of
     /// una's file.
     pub fn settings_layer(&mut self, layer: SettingsLayer) {
@@ -181,6 +188,9 @@ impl App {
             let requests = self.ui.take_requests();
             if let Some(title) = &requests.title {
                 self.window.set_title(title);
+            }
+            if let Some(inhibit) = requests.inhibit_shortcuts {
+                self.window.inhibit_shortcuts(inhibit);
             }
             if let Some(cursor) = requests.cursor {
                 self.window.set_cursor(cursor);

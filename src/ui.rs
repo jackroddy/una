@@ -294,6 +294,9 @@ pub struct Requests {
 
     /// The app's settings layer, to replace the one laid over una's file.
     pub settings_layer: Option<SettingsLayer>,
+
+    /// Whether the compositor is to pass every key chord to the window.
+    pub inhibit_shortcuts: Option<bool>,
 }
 
 /// A set of boxes drawn above the ones below it, and hit before them.
@@ -1085,6 +1088,13 @@ impl Ui {
         self.requests.settings_layer = Some(layer);
     }
 
+    /// Asks the compositor to pass every key chord to the window while it
+    /// has focus, or to take its own chords again. A compositor without
+    /// the protocol for it keeps its chords.
+    pub fn inhibit_shortcuts(&mut self, inhibit: bool) {
+        self.requests.inhibit_shortcuts = Some(inhibit);
+    }
+
     /// Ends `App::run` after this frame.
     pub fn close(&mut self) {
         self.requests.close = true;
@@ -1537,6 +1547,18 @@ mod tests {
         assert!(!frames[0].requests.close);
         assert_eq!(frames[1].requests.title, None);
         assert!(frames[1].requests.close);
+    }
+
+    #[test]
+    fn a_shortcuts_request_keeps_the_last_call_of_its_frame_and_no_later_frame_sees_it() {
+        let frames = frames(WINDOW, vec![(0, vec![]), (5, vec![])], |ui| {
+            if ui.now_ms() == 0 {
+                ui.inhibit_shortcuts(false);
+                ui.inhibit_shortcuts(true);
+            }
+        });
+        assert_eq!(frames[0].requests.inhibit_shortcuts, Some(true));
+        assert_eq!(frames[1].requests.inhibit_shortcuts, None);
     }
 
     #[test]

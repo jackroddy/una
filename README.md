@@ -81,6 +81,9 @@ rows. `examples/markdown.rs` shows this README as styled text.
 returns true in the frame where its command runs. A command runs from its
 key chord, or from the command palette that Ctrl+Shift+P opens.
 
+`App::inhibit_shortcuts` asks the compositor to pass its own key chords to
+the window. `examples/chords.rs` lists the Super chords that reach the window.
+
 ### splitting the window into panes
 
 A `PaneTree` holds the panes and their tabs. `Ui::panes` draws the tree and

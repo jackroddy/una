@@ -41,11 +41,13 @@ use xkbcommon::xkb;
 
 mod pinch;
 mod selection;
+mod shortcuts;
 mod surfaces;
 mod text_input;
 
 use pinch::Pinches;
 use selection::Selections;
+use shortcuts::Shortcuts;
 use surfaces::Surfaces;
 use text_input::TextInput;
 
@@ -110,6 +112,7 @@ pub(crate) struct Window {
     cursor: Cursor,
     selections: Selections,
     text_input: TextInput,
+    shortcuts: Shortcuts,
     surfaces: Surfaces,
 }
 
@@ -153,6 +156,7 @@ impl Window {
         let selections = Selections::bind(&globals, &queue);
         let text_input = TextInput::bind(&globals, &queue);
         let pinches = Pinches::bind(&globals, &queue);
+        let shortcuts = Shortcuts::bind(&globals, &queue);
         let gl = Gl::new(&connection)?;
         let surfaces = Surfaces::new(subcompositor, viewporter);
         Ok(Window {
@@ -183,6 +187,7 @@ impl Window {
             cursor: Cursor::Default,
             selections,
             text_input,
+            shortcuts,
             surfaces,
         })
     }
@@ -798,6 +803,7 @@ impl SeatHandler for Window {
         if capability == Capability::Keyboard {
             self.selections.add_seat(queue, &seat);
             self.text_input.add_seat(queue, &seat);
+            self.add_shortcuts_seat(&seat);
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = (self.seats)
@@ -838,6 +844,7 @@ impl SeatHandler for Window {
             && let Some(keyboard) = self.keyboard.take()
         {
             keyboard.release();
+            self.remove_shortcuts_seat();
         }
         if capability == Capability::Pointer {
             self.pinches.remove_pointer();
