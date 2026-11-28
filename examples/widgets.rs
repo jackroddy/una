@@ -18,16 +18,16 @@ fn main() {
     let mut asking = false;
     let mut answered = String::from("no answer yet");
     app.run(|ui| {
-        if ui.command("Count a click", Some("ctrl+k")) {
+        if ui.command("counter.add", "Count a click", Some("ctrl+k")) {
             clicks += 1;
         }
-        if ui.command("Toggle wrap", Some("alt+w")) {
+        if ui.command("view.wrap", "Toggle wrap", Some("alt+w")) {
             wrap = !wrap;
         }
-        if ui.command("Clear the name", None) {
+        if ui.command("name.clear", "Clear the name", None) {
             name.clear();
         }
-        if ui.command("Ask to quit", Some("ctrl+q")) {
+        if ui.command("app.quit", "Ask to quit", Some("ctrl+q")) {
             asking = true;
         }
         ui.column(|ui| {

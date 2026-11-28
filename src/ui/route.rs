@@ -66,7 +66,7 @@ pub(super) struct Route {
     /// The compositor asked the window to close in this build.
     pub close: bool,
 
-    /// The title of the command a chord or the palette ran, which runs
+    /// The id of the command a chord or the palette ran, which runs
     /// in the next build.
     pub run: Option<String>,
 }
@@ -274,7 +274,7 @@ impl Route {
         if let Some(command) = bound
             && !typing
         {
-            self.run = Some(command.title.clone());
+            self.run = Some(command.id.clone());
             return;
         }
         let Some(node) = focused else {

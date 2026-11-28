@@ -537,10 +537,10 @@ pub struct Ui {
     /// The boxes this build has called `Ui::take_keys` for.
     key_takers: HashSet<Id>,
 
-    /// The chords the settings give to commands, by title.
+    /// The chords the settings give to commands, by id.
     chords: HashMap<String, Chord>,
 
-    /// The title of the command that runs in this build.
+    /// The id of the command that runs in this build.
     running: Option<String>,
     command_palette: Option<CommandPalette>,
     images: Images,

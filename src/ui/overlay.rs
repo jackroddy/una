@@ -954,10 +954,10 @@ mod tests {
         let mut runs = Vec::new();
         let mut open = true;
         let frames = frames(WINDOW, steps, |ui| {
-            if ui.command("Nudge down", Some("down")) {
+            if ui.command("nudge.down", "Nudge down", Some("down")) {
                 runs.push("Nudge down");
             }
-            if ui.command("Save", Some("ctrl+s")) {
+            if ui.command("file.save", "Save", Some("ctrl+s")) {
                 runs.push("Save");
             }
             let id = ui.id("menu");
@@ -982,7 +982,7 @@ mod tests {
         let mut runs = 0;
         let mut open = true;
         frames(WINDOW, steps, |ui| {
-            if ui.command("Nudge down", Some("down")) {
+            if ui.command("nudge.down", "Nudge down", Some("down")) {
                 runs += 1;
             }
             let id = ui.id("menu");
@@ -1326,7 +1326,7 @@ mod tests {
         let mut runs = 0;
         let mut answers = Vec::new();
         let frames = frames(WINDOW, steps, |ui| {
-            if ui.command("Nudge down", Some("down")) {
+            if ui.command("nudge.down", "Nudge down", Some("down")) {
                 runs += 1;
             }
             let id = ui.id("dialog");

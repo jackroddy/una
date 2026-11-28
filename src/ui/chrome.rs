@@ -26,24 +26,31 @@ const GHOST_MIN: (u32, u32) = (8, 3);
 /// The opacity of the fill of the drop zone under the pointer.
 const DROP_ALPHA: f32 = 0.35;
 
-/// The titles of the commands that focus the pane in each direction, and
-/// that move the focused pane there.
-const DIRECTIONS: [(Direction, &str, &str); 4] = [
+/// A pane command's id and title.
+type PaneCommand = (&'static str, &'static str);
+
+/// The commands that focus the pane in each direction, and those that
+/// move the focused pane there.
+const DIRECTIONS: [(Direction, PaneCommand, PaneCommand); 4] = [
     (
         Direction::Left,
-        "Focus the pane to the left",
-        "Move the pane left",
+        ("pane.focus_left", "Focus the pane to the left"),
+        ("pane.move_left", "Move the pane left"),
     ),
     (
         Direction::Down,
-        "Focus the pane below",
-        "Move the pane down",
+        ("pane.focus_down", "Focus the pane below"),
+        ("pane.move_down", "Move the pane down"),
     ),
-    (Direction::Up, "Focus the pane above", "Move the pane up"),
+    (
+        Direction::Up,
+        ("pane.focus_up", "Focus the pane above"),
+        ("pane.move_up", "Move the pane up"),
+    ),
     (
         Direction::Right,
-        "Focus the pane to the right",
-        "Move the pane right",
+        ("pane.focus_right", "Focus the pane to the right"),
+        ("pane.move_right", "Move the pane right"),
     ),
 ];
 
@@ -305,27 +312,27 @@ impl Ui {
             let Some(neighbour) = neighbour else {
                 continue;
             };
-            if self.command(focus, None) {
+            if self.command(focus.0, focus.1, None) {
                 tree.focused = neighbour;
             }
-            if self.command(move_to, None) {
+            if self.command(move_to.0, move_to.1, None) {
                 tree.apply_drop(focused, Drop::Swap(neighbour));
             }
         }
-        if self.command("Zoom the pane", None) {
+        if self.command("pane.zoom", "Zoom the pane", None) {
             tree.toggle_zoom(focused);
         }
-        if self.command("Close the pane", None) {
+        if self.command("pane.close", "Close the pane", None) {
             signal.close = Some(focused);
         }
         if tabs < 2 {
             return;
         }
-        for (forward, title) in [
-            (true, "Show the next tab"),
-            (false, "Show the previous tab"),
+        for (forward, id, title) in [
+            (true, "pane.next_tab", "Show the next tab"),
+            (false, "pane.previous_tab", "Show the previous tab"),
         ] {
-            if self.command(title, None)
+            if self.command(id, title, None)
                 && let Some(pane) = tree.pane_mut(focused)
             {
                 pane.step_tab(forward);
@@ -1467,14 +1474,14 @@ mod tests {
             tree.pane_mut(2).unwrap().add_tab(index, tab);
         }
         let bound = [
-            ("Focus the pane below", "alt+j"),
-            ("Move the pane left", "alt+shift+h"),
-            ("Show the next tab", "alt+n"),
-            ("Zoom the pane", "alt+m"),
-            ("Close the pane", "alt+w"),
+            ("pane.focus_down", "alt+j"),
+            ("pane.move_left", "alt+shift+h"),
+            ("pane.next_tab", "alt+n"),
+            ("pane.zoom", "alt+m"),
+            ("pane.close", "alt+w"),
         ];
         let keys: Vec<(String, Chord)> = (bound.iter())
-            .map(|(title, text)| (title.to_string(), Chord::parse(text).unwrap()))
+            .map(|(id, text)| (id.to_string(), Chord::parse(text).unwrap()))
             .collect();
         let pressed = ["", "alt+j", "alt+shift+h", "alt+n", "alt+m", "alt+w"];
         let steps = (pressed.iter().enumerate())

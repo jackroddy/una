@@ -173,7 +173,7 @@ pub struct Settings {
     /// The key held to show a pane's bar and to drag a pane.
     pub pane_modifier: Modifier,
 
-    /// A command's title and the chord the user gave it.
+    /// A command's id and the chord the user gave it.
     pub keys: Vec<(String, Chord)>,
     path: Option<PathBuf>,
 
@@ -267,7 +267,7 @@ impl Settings {
                     None => wrong(key),
                 },
                 "keys" => match value.as_table() {
-                    Some(keys) => settings.keys = parse_keys(keys, path),
+                    Some(keys) => parse_keys(keys, "", path, &mut settings.keys),
                     None => wrong(key),
                 },
                 _ => eprintln!("una: {}: {key} is not a setting", path.display()),
@@ -297,20 +297,24 @@ fn parse_modifier(name: &str) -> Option<Modifier> {
     }
 }
 
-/// Each command title in `keys` with its chord, leaving out and reporting
-/// those that do not parse.
-fn parse_keys(keys: &toml::Table, path: &Path) -> Vec<(String, Chord)> {
-    let mut parsed = Vec::new();
-    for (title, chord) in keys {
-        match chord.as_str().and_then(Chord::parse) {
-            Some(chord) => parsed.push((title.clone(), chord)),
+/// Adds each command id in `keys` with its chord to `parsed`, leaving out
+/// and reporting those that do not parse. A table nested in `keys` adds
+/// its own name and a dot before the ids in it.
+fn parse_keys(keys: &toml::Table, prefix: &str, path: &Path, parsed: &mut Vec<(String, Chord)>) {
+    for (name, value) in keys {
+        let id = format!("{prefix}{name}");
+        if let Some(table) = value.as_table() {
+            parse_keys(table, &format!("{id}."), path, parsed);
+            continue;
+        }
+        match value.as_str().and_then(Chord::parse) {
+            Some(chord) => parsed.push((id, chord)),
             None => eprintln!(
-                "una: {}: the chord for {title:?} is not a chord",
+                "una: {}: the chord for {id:?} is not a chord",
                 path.display()
             ),
         }
     }
-    parsed
 }
 
 /// The colour `t` of the way from `from` to `to`, for `t` from 0 to 1.
@@ -426,13 +430,13 @@ mod tests {
     #[test]
     fn each_setting_is_read_from_its_key() {
         let settings = parsed(
-            "font = \"Iosevka\"\nsize = 13.5\nlarge_size = 18\npane_modifier = \"Super\"\n\n[keys]\n\"Command palette\" = \"ctrl+shift+p\"\n",
+            "font = \"Iosevka\"\nsize = 13.5\nlarge_size = 18\npane_modifier = \"Super\"\n\n[keys]\npalette.open = \"ctrl+shift+p\"\n",
         );
         assert_eq!(settings.font, "Iosevka");
         assert_eq!((settings.size, settings.large_size), (13.5, 18.0));
         assert_eq!(settings.pane_modifier, Modifier::Logo);
         let palette = Chord::parse("ctrl+shift+p").unwrap();
-        assert_eq!(settings.keys, [("Command palette".to_string(), palette)]);
+        assert_eq!(settings.keys, [("palette.open".to_string(), palette)]);
     }
 
     #[test]
@@ -444,6 +448,22 @@ mod tests {
         assert_eq!(settings.pane_modifier, Modifier::Ctrl);
         assert_eq!(settings.keys.len(), 1);
         assert_eq!(settings.keys[0].0, "Good");
+    }
+
+    #[test]
+    fn a_dotted_key_and_a_nested_table_under_keys_both_give_a_dotted_id() {
+        let zoom = Chord::parse("ctrl+z").unwrap();
+        let close = Chord::parse("ctrl+w").unwrap();
+        let settings = parsed("[keys]\npane.zoom = \"ctrl+z\"\n");
+        assert_eq!(settings.keys, [("pane.zoom".to_string(), zoom)]);
+        let settings = parsed("[keys.pane]\nzoom = \"ctrl+z\"\n");
+        assert_eq!(settings.keys, [("pane.zoom".to_string(), zoom)]);
+        let settings = parsed("[keys]\n\"pane.zoom\" = \"ctrl+z\"\na.b.close = \"ctrl+w\"\n");
+        let ids = [
+            ("a.b.close".to_string(), close),
+            ("pane.zoom".to_string(), zoom),
+        ];
+        assert_eq!(settings.keys, ids);
     }
 
     #[test]

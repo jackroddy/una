@@ -48,16 +48,41 @@ enum Action {
     Quit,
 }
 
-/// Every command, with its default chord.
-const COMMANDS: [(&str, &str, Action); 8] = [
-    ("Reset the view", "ctrl+0", Action::ResetView),
-    ("Zoom in", "ctrl+=", Action::ZoomIn),
-    ("Zoom out", "ctrl+-", Action::ZoomOut),
-    ("Next colour scheme", "alt+c", Action::NextScheme),
-    ("Clear the events", "ctrl+l", Action::ClearEvents),
-    ("Log pointer moves", "alt+p", Action::LogPointerMoves),
-    ("Lock the widgets", "alt+l", Action::LockWidgets),
-    ("Quit", "ctrl+q", Action::Quit),
+/// Every command, with its id and default chord.
+const COMMANDS: [(&str, &str, &str, Action); 8] = [
+    (
+        "figure.reset",
+        "Reset the view",
+        "ctrl+0",
+        Action::ResetView,
+    ),
+    ("figure.zoom_in", "Zoom in", "ctrl+=", Action::ZoomIn),
+    ("figure.zoom_out", "Zoom out", "ctrl+-", Action::ZoomOut),
+    (
+        "figure.next_scheme",
+        "Next colour scheme",
+        "alt+c",
+        Action::NextScheme,
+    ),
+    (
+        "events.clear",
+        "Clear the events",
+        "ctrl+l",
+        Action::ClearEvents,
+    ),
+    (
+        "events.log_moves",
+        "Log pointer moves",
+        "alt+p",
+        Action::LogPointerMoves,
+    ),
+    (
+        "widgets.lock",
+        "Lock the widgets",
+        "alt+l",
+        Action::LockWidgets,
+    ),
+    ("app.quit", "Quit", "ctrl+q", Action::Quit),
 ];
 
 /// The commands the menu in the top bar runs.
@@ -111,8 +136,8 @@ impl Gallery {
         self.events.record(ui.events());
         self.figure.receive(ui);
         let mut actions = Vec::new();
-        for (title, chord, action) in COMMANDS {
-            if ui.command(title, Some(chord)) {
+        for (id, title, chord, action) in COMMANDS {
+            if ui.command(id, title, Some(chord)) {
                 actions.push(action);
             }
         }
@@ -228,8 +253,8 @@ impl Gallery {
 
 /// The title of the command that runs `action`.
 fn title(action: Action) -> &'static str {
-    let (title, _, _) = (COMMANDS.iter())
-        .find(|(_, _, of)| *of == action)
+    let (_, title, _, _) = (COMMANDS.iter())
+        .find(|(_, _, _, of)| *of == action)
         .expect("every action has a command");
     title
 }

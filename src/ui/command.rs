@@ -4,7 +4,8 @@ use super::{Id, Layer, Length, Look, Spec, Style, Ui, hash};
 use crate::grid::{Point, Rect};
 use crate::input::{Chord, Event, Key, KeyEvent};
 
-/// The title of una's own command, which opens the palette.
+/// The id and title of una's own command, which opens the palette.
+const PALETTE_ID: &str = "palette.open";
 const PALETTE_TITLE: &str = "Command palette";
 const PALETTE_CHORD: &str = "ctrl+shift+p";
 
@@ -16,6 +17,7 @@ const PALETTE_ROWS: usize = 10;
 
 /// A command one build declared.
 pub(super) struct Command {
+    pub id: String,
     pub title: String,
     pub chord: Option<Chord>,
 }
@@ -23,7 +25,7 @@ pub(super) struct Command {
 /// What a build of the palette picked.
 #[derive(Default)]
 struct Picked {
-    /// The title of the command to run.
+    /// The id of the command to run.
     run: Option<String>,
     closed: bool,
 }
@@ -37,44 +39,47 @@ pub(super) struct CommandPalette {
     return_focus: Id,
 }
 
-/// The titles of the commands whose title holds `filter`, ignoring case.
-fn matching(commands: &[Command], filter: &str) -> Vec<String> {
+/// The id and title of each command whose title holds `filter`, ignoring
+/// case.
+fn matching(commands: &[Command], filter: &str) -> Vec<(String, String)> {
     let filter = filter.to_lowercase();
     (commands.iter())
         .filter(|command| command.title.to_lowercase().contains(&filter))
-        .map(|command| command.title.clone())
+        .map(|command| (command.id.clone(), command.title.clone()))
         .collect()
 }
 
 impl Ui {
-    /// Declares a command for this frame. Returns true when it was run.
-    /// A chord the settings give `title` replaces `chord`.
+    /// Declares a command for this frame, with `title` shown in the
+    /// palette. Returns true when it was run. A chord the settings give
+    /// `id`, a dotted name such as `pane.zoom`, replaces `chord`.
     ///
     /// # Panics
     ///
     /// In a debug build, when `chord` does not parse or another command of
-    /// this frame has `title`. A release build ignores the chord, or the
+    /// this frame has `id`. A release build ignores the chord, or the
     /// second command.
-    pub fn command(&mut self, title: &str, chord: Option<&str>) -> bool {
+    pub fn command(&mut self, id: &str, title: &str, chord: Option<&str>) -> bool {
         let written = chord.and_then(|text| {
             let parsed = Chord::parse(text);
             if parsed.is_none() && cfg!(debug_assertions) {
-                panic!("the chord {text:?} of the command {title:?} does not parse");
+                panic!("the chord {text:?} of the command {id:?} does not parse");
             }
             parsed
         });
-        if self.commands.iter().any(|command| command.title == title) {
+        if self.commands.iter().any(|command| command.id == id) {
             if cfg!(debug_assertions) {
-                panic!("two commands in one frame have the title {title:?}");
+                panic!("two commands in one frame have the id {id:?}");
             }
             return false;
         }
-        let chord = self.chords.get(title).copied().or(written);
+        let chord = self.chords.get(id).copied().or(written);
         self.commands.push(Command {
+            id: id.to_string(),
             title: title.to_string(),
             chord,
         });
-        self.running.as_deref() == Some(title)
+        self.running.as_deref() == Some(id)
     }
 
     /// Opens the command palette.
@@ -89,14 +94,14 @@ impl Ui {
         });
     }
 
-    /// The chords the settings file gives to commands, by title.
+    /// The chords the settings file gives to commands, by id.
     pub fn set_chords(&mut self, keys: Vec<(String, Chord)>) {
         self.chords = keys.into_iter().collect();
     }
 
     /// Declares una's own command, and builds the palette while it is open.
     pub(super) fn build_palette(&mut self) {
-        if self.command(PALETTE_TITLE, Some(PALETTE_CHORD)) {
+        if self.command(PALETTE_ID, PALETTE_TITLE, Some(PALETTE_CHORD)) {
             self.open_palette();
         }
         let Some(mut open) = self.command_palette.take() else {
@@ -166,7 +171,7 @@ impl Ui {
         let mut picked = Picked {
             run: (rows.get(open.selected))
                 .filter(|_| signal.submitted)
-                .cloned(),
+                .map(|(id, _)| id.clone()),
             closed: signal.cancelled,
         };
         self.rule(style, style.rule_above, style.rule_below);
@@ -182,7 +187,7 @@ impl Ui {
                 ..Spec::default()
             };
             self.rows(list, rows.len(), row_height, |ui, index| {
-                let title = &rows[index];
+                let (command, title) = &rows[index];
                 let row = Row {
                     icon: None,
                     label: title,
@@ -196,7 +201,7 @@ impl Ui {
                     open.selected = index;
                 }
                 if signal.clicked {
-                    picked.run.get_or_insert_with(|| title.clone());
+                    picked.run.get_or_insert_with(|| command.clone());
                 }
             });
         }
@@ -304,7 +309,7 @@ mod tests {
         let mut runs = Vec::new();
         let steps = vec![(0, vec![]), (1, vec![chord("ctrl+o")]), (2, vec![])];
         frames(WINDOW, steps, |ui| {
-            runs.push(ui.command("Open a file", Some("ctrl+o")));
+            runs.push(ui.command("file.open", "Open a file", Some("ctrl+o")));
         });
         assert_eq!(runs, [false, false, true, false]);
     }
@@ -321,10 +326,10 @@ mod tests {
             (4, vec![chord("ctrl+k")]),
         ];
         frames(WINDOW, steps, |ui| {
-            if ui.command("Mark", Some("x")) {
+            if ui.command("mark", "Mark", Some("x")) {
                 runs.push("Mark");
             }
-            if ui.command("Clear", Some("ctrl+k")) {
+            if ui.command("clear", "Clear", Some("ctrl+k")) {
                 runs.push("Clear");
             }
             let id = ui.id("field");
@@ -344,7 +349,7 @@ mod tests {
             (2, vec![chord("ctrl+p"), chord("ctrl+o")]),
         ];
         frames(WINDOW, steps, |ui| {
-            if ui.command("Open a file", Some("ctrl+o")) {
+            if ui.command("file.open", "Open a file", Some("ctrl+o")) {
                 runs += 1;
             }
             let list = ui.leaf(Spec {
@@ -374,7 +379,7 @@ mod tests {
             if ui.now_ms() == 2 {
                 offered = false;
             }
-            if offered && ui.command("Open a file", Some("ctrl+o")) {
+            if offered && ui.command("file.open", "Open a file", Some("ctrl+o")) {
                 runs += 1;
             }
             let list = ui.leaf(Spec {
@@ -397,10 +402,10 @@ mod tests {
             WINDOW,
             vec![(0, vec![]), (1, vec![chord("ctrl+o")])],
             |ui| {
-                if ui.command("Open a file", Some("ctrl+o")) {
+                if ui.command("file.open", "Open a file", Some("ctrl+o")) {
                     runs.push("Open a file");
                 }
-                if ui.command("Open a folder", Some("ctrl+o")) {
+                if ui.command("folder.open", "Open a folder", Some("ctrl+o")) {
                     runs.push("Open a folder");
                 }
             },
@@ -417,9 +422,9 @@ mod tests {
             (2, vec![chord("alt+o")]),
         ];
         frames(WINDOW, steps, |ui| {
-            let keys = vec![("Open a file".to_string(), Chord::parse("alt+o").unwrap())];
+            let keys = vec![("file.open".to_string(), Chord::parse("alt+o").unwrap())];
             ui.set_chords(keys);
-            if ui.command("Open a file", Some("ctrl+o")) {
+            if ui.command("file.open", "Open a file", Some("ctrl+o")) {
                 runs += 1;
             }
         });
@@ -428,37 +433,58 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "two commands in one frame")]
-    fn two_commands_with_one_title_panic_in_a_debug_build() {
+    fn two_commands_with_one_id_panic_in_a_debug_build() {
         frames(WINDOW, vec![(0, vec![])], |ui| {
-            ui.command("Open a file", None);
-            ui.command("Open a file", None);
+            ui.command("file.open", "Open a file", None);
+            ui.command("file.open", "Open the file", None);
         });
+    }
+
+    #[test]
+    fn two_commands_with_one_title_are_both_listed_and_each_runs_by_its_id() {
+        let mut runs = Vec::new();
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![chord("ctrl+shift+p")]),
+            (2, vec![press(Key::Down)]),
+            (3, vec![press(Key::Enter)]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            if ui.command("file.open", "Open", Some("ctrl+o")) {
+                runs.push("file.open");
+            }
+            if ui.command("folder.open", "Open", Some("alt+o")) {
+                runs.push("folder.open");
+            }
+        });
+        assert_eq!(frames[1].rects_of("Open").len(), 2);
+        assert_eq!(runs, ["folder.open"]);
     }
 
     #[test]
     #[should_panic(expected = "does not parse")]
     fn a_chord_that_does_not_parse_panics_in_a_debug_build() {
         frames(WINDOW, vec![(0, vec![])], |ui| {
-            ui.command("Open a file", Some("ctrl+nope"));
+            ui.command("file.open", "Open a file", Some("ctrl+nope"));
         });
     }
 
-    const TITLES: [(&str, Option<&str>); 3] = [
-        ("Open a file", Some("ctrl+o")),
-        ("Save the File", None),
-        ("Close the pane", None),
+    const COMMANDS: [(&str, &str, Option<&str>); 3] = [
+        ("file.open", "Open a file", Some("ctrl+o")),
+        ("file.save", "Save the File", None),
+        ("pane.close", "Close the pane", None),
     ];
 
-    /// The frames of `steps` over an app that declares `TITLES`, with the
+    /// The frames of `steps` over an app that declares `COMMANDS`, with the
     /// palette opened in the second frame, and the commands run.
     fn palette(steps: Vec<(u64, Vec<Event>)>) -> (Vec<Frame>, Vec<&'static str>) {
         let mut runs = Vec::new();
         let mut all = vec![(0, vec![]), (1, vec![chord("ctrl+shift+p")])];
         all.extend(steps);
         let frames = frames(WINDOW, all, |ui| {
-            for (title, chord) in TITLES {
-                if ui.command(title, chord) {
-                    runs.push(title);
+            for (id, title, chord) in COMMANDS {
+                if ui.command(id, title, chord) {
+                    runs.push(id);
                 }
             }
         });
@@ -471,10 +497,12 @@ mod tests {
         assert!(runs.is_empty());
         assert!(!frames[0].shows("Open a file"));
         let open = &frames[1];
-        for (title, _) in TITLES {
+        for (_, title, _) in COMMANDS {
             assert!(open.shows(title), "{title}");
         }
         assert!(open.shows("Command palette"));
+        assert!(!open.shows("file.open"));
+        assert!(!open.shows("palette.open"));
         assert!(!open.shows("ctrl+o"));
         assert!(!open.shows("ctrl+shift+p"));
         assert!(!open.shows("esc"));
@@ -518,7 +546,7 @@ mod tests {
             (4, vec![press(Key::Enter)]),
         ];
         let (frames, runs) = palette(steps);
-        assert_eq!(runs, ["Save the File"]);
+        assert_eq!(runs, ["file.save"]);
         assert!(!frames[4].shows("Open a file"));
     }
 
@@ -536,7 +564,7 @@ mod tests {
         let rect = frames[1].rect_of("Close the pane");
         let at = ((rect.x + 5) as f64, (rect.y + 5) as f64);
         let (_, runs) = palette(vec![(2, click(at, 2))]);
-        assert_eq!(runs, ["Close the pane"]);
+        assert_eq!(runs, ["pane.close"]);
         let (frames, runs) = palette(vec![(2, click((5.0, 5.0), 2))]);
         assert!(runs.is_empty());
         assert!(!frames[2].shows("Open a file"));
