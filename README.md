@@ -221,11 +221,16 @@ pane_modifier = "ctrl"
 pane.zoom = "ctrl+z"
 ```
 
-A chord in `[keys]` replaces the default. Each key is a command's id, and
-an app's documentation lists the ids of its commands. una's own commands
-are `palette.open`, `pane.zoom`, `pane.close`, `pane.next_tab` and
-`pane.previous_tab`. There are also `pane.focus_left` and `pane.move_left`,
-and the same with `right`, `up` or `down` in place of `left`.
+A chord in `[keys]` replaces the default. Each key under `[keys]` is a
+command's id. An app's documentation lists the ids of its own commands.
+una's commands are:
+
+- `palette.open`
+- `pane.focus_left`, `pane.focus_right`, `pane.focus_up` and
+  `pane.focus_down`
+- `pane.move_left`, `pane.move_right`, `pane.move_up` and `pane.move_down`
+- `pane.zoom` and `pane.close`
+- `pane.next_tab` and `pane.previous_tab`
 
 ## license
 
