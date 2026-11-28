@@ -669,6 +669,11 @@ impl Ui {
         }
     }
 
+    /// The window's scale in 120ths, so 150 is a scale of 1.25.
+    pub fn scale(&self) -> u32 {
+        self.scale
+    }
+
     pub fn palette(&self) -> &Palette {
         &self.palette
     }
@@ -1018,6 +1023,25 @@ mod tests {
             height: Length::Text,
             ..Spec::default()
         }
+    }
+
+    #[test]
+    fn scale_is_the_window_scale_in_120ths_the_frame_was_given() {
+        let mut ui = Ui::new();
+        let mut seen = Vec::new();
+        for scale in [120, 150] {
+            let input = FrameInput {
+                window: WINDOW,
+                scale,
+                metrics: test::metrics(),
+                now_ms: 0,
+                events: Vec::new(),
+                clipboard: None,
+                primary: None,
+            };
+            ui.frame(input, |ui| seen.push(ui.scale()));
+        }
+        assert_eq!(seen, [120, 150]);
     }
 
     #[test]
