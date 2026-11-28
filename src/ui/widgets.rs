@@ -42,22 +42,13 @@ pub struct Style {
 
     /// The space above and below each row's fill, inside the row.
     pub fill_gap: i32,
-    pub key_radius: i32,
-    pub key_padding: i32,
-
-    /// How far a key cap reaches above and below its text.
-    pub key_rise: i32,
-
-    /// How far the edge drawn under a key cap reaches below it.
-    pub key_drop: i32,
     pub header_gap: i32,
     pub header_below: i32,
 
-    /// Whether a rule spanning a box parts its field and its hint from its list.
+    /// Whether a rule spanning a box parts its field from its list.
     pub rules: bool,
     pub rule_above: i32,
     pub rule_below: i32,
-    pub hint_above: i32,
     pub error_above: i32,
     pub plain: Look,
     pub hovered: Look,
@@ -86,16 +77,11 @@ impl Style {
             shadow: 4,
             inset: 6,
             fill_gap: 1,
-            key_radius: 3,
-            key_padding: 4,
-            key_rise: 1,
-            key_drop: 2,
             header_gap: 2,
             header_below: 4,
             rules: false,
             rule_above: 0,
             rule_below: 0,
-            hint_above: 5,
             error_above: 5,
             ..Style::large(palette)
         }
@@ -115,16 +101,11 @@ impl Style {
             shadow: 6,
             inset: 10,
             fill_gap: 1,
-            key_radius: 4,
-            key_padding: 6,
-            key_rise: 2,
-            key_drop: 2,
             header_gap: 5,
             header_below: 10,
             rules: true,
             rule_above: 6,
             rule_below: 8,
-            hint_above: 10,
             error_above: 13,
             plain: Look {
                 text,

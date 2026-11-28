@@ -54,8 +54,6 @@ fn main() {
                 if ui.button("Commands…").clicked {
                     ui.open_palette();
                 }
-                ui.space(Length::Cells(1));
-                ui.label("or press Ctrl+Shift+P");
             });
             ui.row(|ui| {
                 ui.toggle("Wrap", &mut wrap);
@@ -71,13 +69,9 @@ fn main() {
             });
             ui.separator();
             let file = [
-                MenuEntry {
-                    chord: Some("ctrl+n"),
-                    ..MenuEntry::new("New")
-                },
+                MenuEntry::new("New"),
                 MenuEntry {
                     icon: Some('\u{f0193}'),
-                    chord: Some("ctrl+s"),
                     ..MenuEntry::new("Save")
                 },
                 MenuEntry {
@@ -132,17 +126,14 @@ fn main() {
                 let choices = [
                     Choice {
                         label: "Save and quit",
-                        key: 's',
                         destructive: false,
                     },
                     Choice {
                         label: "Quit without saving",
-                        key: 'q',
                         destructive: true,
                     },
                     Choice {
                         label: "Cancel",
-                        key: 'c',
                         destructive: false,
                     },
                 ];
@@ -167,7 +158,7 @@ fn main() {
                 name.clear();
             }
             let entered_text = match entered.as_str() {
-                "" => "Enter keeps the text, Escape clears it".to_string(),
+                "" => "nothing entered yet".to_string(),
                 text => format!("entered {text:?}"),
             };
             ui.label(&entered_text);
@@ -187,7 +178,7 @@ fn main() {
             ui.style(large, |ui| ui.label("A label in the large style"));
             let opened_text = match opened {
                 Some(row) => format!("opened row {row}"),
-                None => "double click a row or press Enter on it".to_string(),
+                None => "nothing opened yet".to_string(),
             };
             ui.label(&opened_text);
             let id = ui.id("list");

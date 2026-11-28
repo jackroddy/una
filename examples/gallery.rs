@@ -9,7 +9,7 @@ use std::thread;
 
 use una::{
     Answer, Buffer, CellRect, Choice, Event, Face, Format, Length, MenuEntry, PanePart, PaneTree,
-    Point, Rgba, Signal, Spec, Style, Surface, Ui, Waker,
+    Point, Rgba, Spec, Style, Surface, Ui, Waker,
 };
 
 const ROWS: usize = 100_000;
@@ -138,13 +138,9 @@ impl Gallery {
     }
 
     fn top_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let entries = MENU.map(|action| {
-            let (title, chord) = command(action);
-            MenuEntry {
-                chord: Some(chord),
-                destructive: action == Action::Quit,
-                ..MenuEntry::new(title)
-            }
+        let entries = MENU.map(|action| MenuEntry {
+            destructive: action == Action::Quit,
+            ..MenuEntry::new(title(action))
         });
         padded(ui, Length::Children, |ui| {
             ui.row(|ui| {
@@ -152,14 +148,12 @@ impl Gallery {
                     actions.push(MENU[index]);
                 }
                 ui.space(Length::Cells(1));
-                let commands = ui.button("Commands…");
-                ui.tooltip(commands, "ctrl+shift+p");
-                if commands.clicked {
+                if ui.button("Commands…").clicked {
                     ui.open_palette();
                 }
                 for action in [Action::ResetView, Action::ClearEvents] {
                     ui.space(Length::Cells(1));
-                    if tooltip_button(ui, action).clicked {
+                    if ui.button(title(action)).clicked {
                         actions.push(action);
                     }
                 }
@@ -214,12 +208,10 @@ impl Gallery {
         let choices = [
             Choice {
                 label: "Quit",
-                key: 'q',
                 destructive: true,
             },
             Choice {
                 label: "Cancel",
-                key: 'c',
                 destructive: false,
             },
         ];
@@ -234,20 +226,12 @@ impl Gallery {
     }
 }
 
-/// The title and chord of the command that runs `action`.
-fn command(action: Action) -> (&'static str, &'static str) {
-    let (title, chord, _) = (COMMANDS.iter())
+/// The title of the command that runs `action`.
+fn title(action: Action) -> &'static str {
+    let (title, _, _) = (COMMANDS.iter())
         .find(|(_, _, of)| *of == action)
         .expect("every action has a command");
-    (title, chord)
-}
-
-/// A button titled after a command, with the command's chord as its tooltip.
-fn tooltip_button(ui: &mut Ui, action: Action) -> Signal {
-    let (title, chord) = command(action);
-    let button = ui.button(title);
-    ui.tooltip(button, chord);
-    button
+    title
 }
 
 /// A box as wide as its parent, with the style's padding inside.
@@ -311,7 +295,7 @@ impl Widgets {
                 });
                 let opened = match self.opened {
                     Some(row) => format!("opened row {row}"),
-                    None => "double click a row or press Enter on it".to_string(),
+                    None => "nothing opened yet".to_string(),
                 };
                 ui.label(&opened);
                 self.list(ui);

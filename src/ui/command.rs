@@ -1,6 +1,6 @@
 use super::overlay::{Row, SCRIM, move_selection, pointer_moved, row_text};
 use super::route::Typed;
-use super::{Flow, Id, Layer, Length, Look, Spec, Style, Ui, hash};
+use super::{Id, Layer, Length, Look, Spec, Style, Ui, hash};
 use crate::grid::{Point, Rect};
 use crate::input::{Chord, Event, Key, KeyEvent};
 
@@ -13,9 +13,6 @@ const PALETTE_COLUMNS: i32 = 40;
 
 /// The most rows the palette shows at once.
 const PALETTE_ROWS: usize = 10;
-
-/// The keys the palette's hint names, and what each does.
-const HINT: [(&str, &str); 2] = [("enter", "run"), ("esc", "close")];
 
 /// A command one build declared.
 pub(super) struct Command {
@@ -40,15 +37,12 @@ pub(super) struct CommandPalette {
     return_focus: Id,
 }
 
-/// The commands whose title holds `filter`, ignoring case, with their chords written out.
-fn matching(commands: &[Command], filter: &str) -> Vec<(String, Option<String>)> {
+/// The titles of the commands whose title holds `filter`, ignoring case.
+fn matching(commands: &[Command], filter: &str) -> Vec<String> {
     let filter = filter.to_lowercase();
     (commands.iter())
         .filter(|command| command.title.to_lowercase().contains(&filter))
-        .map(|command| {
-            let chord = command.chord.map(|chord| chord.to_string());
-            (command.title.clone(), chord)
-        })
+        .map(|command| command.title.clone())
         .collect()
 }
 
@@ -149,8 +143,8 @@ impl Ui {
         self.route.focus = open.return_focus;
     }
 
-    /// The palette's field, its rows and its hint, inside the palette's
-    /// box with this id.
+    /// The palette's field and its rows, inside the palette's box with
+    /// this id.
     fn palette_body(&mut self, id: Id, style: &Style, open: &mut CommandPalette) -> Picked {
         let field = Id(hash(id.0, "##filter").max(1));
         let rows_id = Id(hash(id.0, "##rows").max(1));
@@ -172,7 +166,7 @@ impl Ui {
         let mut picked = Picked {
             run: (rows.get(open.selected))
                 .filter(|_| signal.submitted)
-                .map(|(title, _)| title.clone()),
+                .cloned(),
             closed: signal.cancelled,
         };
         self.rule(style, style.rule_above, style.rule_below);
@@ -188,11 +182,10 @@ impl Ui {
                 ..Spec::default()
             };
             self.rows(list, rows.len(), row_height, |ui, index| {
-                let (title, chord) = &rows[index];
+                let title = &rows[index];
                 let row = Row {
                     icon: None,
                     label: title,
-                    cap: chord.as_deref(),
                     destructive: false,
                     available: true,
                     selected: index == open.selected,
@@ -207,8 +200,6 @@ impl Ui {
                 }
             });
         }
-        self.rule(style, style.rule_below, style.hint_above);
-        self.palette_hint(style);
         picked
     }
 
@@ -238,10 +229,8 @@ impl Ui {
 
         let field = row + px(style.rule_above) + line + px(style.rule_below);
         let list = rows as i32 * row;
-        let hint = px(style.rule_below) + line + px(style.hint_above);
-        let keys = cell.height + 2 * px(style.key_rise) + px(style.key_drop);
         let width = PALETTE_COLUMNS * cell.width + 2 * (padding + px(style.inset));
-        let height = 2 * padding + field + list + hint + keys;
+        let height = 2 * padding + field + list;
         let (width, height) = (width.min(self.window.width), height.min(self.window.height));
         Rect {
             x: (self.window.width - width).max(0) / 2,
@@ -283,30 +272,7 @@ impl Ui {
         self.leaf(Spec {
             height: Length::Px(row - top),
             pad: [inset, top, inset, 0],
-            ..row_text("no matches", style.face, Length::Fill(1), 0, muted)
-        });
-    }
-
-    /// The keys the palette takes, each in a key cap with what it does.
-    fn palette_hint(&mut self, style: &Style) {
-        let cell = self.metrics.cell(style.face);
-        let rise = style.px(self, style.key_rise);
-        let muted = self.palette.muted;
-        let line = Spec {
-            flow: Flow::Row,
-            width: Length::Fill(1),
-            pad: [style.px(self, style.inset), 0, 0, 0],
-            ..Spec::default()
-        };
-        self.group(line, |ui| {
-            for (index, (key, action)) in HINT.into_iter().enumerate() {
-                if index > 0 {
-                    ui.space(Length::Px(2 * cell.width));
-                }
-                ui.key_cap(style, key, true);
-                ui.space(Length::Px(cell.width));
-                ui.leaf(row_text(action, style.face, Length::Text, rise, muted));
-            }
+            ..row_text("no matches", style.face, Length::Fill(1), muted)
         });
     }
 }
@@ -500,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_lists_every_command_with_its_chord_in_the_large_style() {
+    fn the_palette_lists_every_command_by_title_alone_in_the_large_style() {
         let (frames, runs) = palette(vec![]);
         assert!(runs.is_empty());
         assert!(!frames[0].shows("Open a file"));
@@ -509,8 +475,9 @@ mod tests {
             assert!(open.shows(title), "{title}");
         }
         assert!(open.shows("Command palette"));
-        assert!(open.shows("ctrl+o"));
-        assert!(open.shows("ctrl+shift+p"));
+        assert!(!open.shows("ctrl+o"));
+        assert!(!open.shows("ctrl+shift+p"));
+        assert!(!open.shows("esc"));
         assert!(open.shows("type to search"));
 
         // 40 columns of 12 pixels with the padding and the row inset each
@@ -518,10 +485,11 @@ mod tests {
         let rect = open.rect_of("Open a file");
         assert_eq!(rect.x, (800 - 532) / 2 + 16 + 10);
 
-        // the padding, the field and its rule, four rows, the hint's rule
-        // and its key caps fill the box from a seventh of the way down
-        let height = 2 * 16 + (40 + 6 + 1 + 8) + 4 * 40 + (8 + 1 + 10) + (25 + 4 + 2);
-        assert_eq!(open.rect_of("esc").bottom() + 2 + 16, 600 / 7 + height);
+        // the padding, the field and its rule, and four rows fill the box
+        // from a seventh of the way down
+        let height = 2 * 16 + (40 + 6 + 1 + 8) + 4 * 40;
+        let last = open.rect_of("Command palette");
+        assert_eq!(last.bottom() + 8 + 16, 600 / 7 + height);
     }
 
     #[test]

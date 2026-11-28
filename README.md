@@ -121,7 +121,7 @@ fn main() {
                 let shown = match pane.content() {
                     Some(ContentId(0)) => "fn main() {}",
                     Some(_) => "pub fn lib() {}",
-                    None => "Hold Ctrl for the bar. Drag a name, or drag with Ctrl held, to move a pane.",
+                    None => "Drag a name to move a pane.",
                 };
                 ui.label(shown);
             }

@@ -54,12 +54,12 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `FrameInput` gains `scale`. When an app-drawn pane changes size, una builds the frame again, so the app can present a buffer of the new size in that frame.
 - `examples/canvas.rs`, a checkerboard of single pixels in a pane that pans and zooms with the pointer. `canvas --verify` reads a capture written by `grim -t ppm` and lists each pixel of the checkerboard that is wrong. It also says when an edge of the frame is missing or doubled.
 - Menus, built from boxes on `Layer::Popup` in the small style. `Ui::open_menu` opens a menu at a pixel position, and `Ui::menu` builds it while it is open and returns the entry that ran. One menu is open at a time. It closes on Escape, on a press outside it, when an entry runs, and when a frame does not build it. The arrow keys move the selection and Enter runs the selected entry. A menu is moved left or up to stay inside the window.
-- `MenuEntry`, a menu entry. It can show an icon and a key chord, be greyed out, or be red. An entry with a confirm text shows that text after the first click and runs on the second.
+- `MenuEntry`, a menu entry. It can show an icon, be greyed out, or be red. An entry with a confirm text shows that text after the first click and runs on the second.
 - `Ui::menu_button`, a button that opens a menu below itself, and `Ui::dropdown`, a button that shows the selected option and opens a menu of the options.
-- `Ui::dialog`, a question in the large style on `Layer::Modal`, over the window darkened by a black fill at 35% opacity. A click on a `Choice`, Enter on the selected one, or the choice's key returns an `Answer`. Escape returns `Answer::Dismissed`. The choices take no input for the first half second, so a key typed just before the dialog opened cannot answer it.
+- `Ui::dialog`, a question in the large style on `Layer::Modal`, over the window darkened by a black fill at 35% opacity. A click on a `Choice` or Enter on the selected one returns an `Answer`. Up, Down and Tab move the selection. Escape returns `Answer::Dismissed`. The choices take no input for the first half second, so a key typed just before the dialog opened cannot answer it.
 - `Ui::tooltip`, which shows text below a box on `Layer::Tooltip` once the pointer has rested on the box for half a second. The text goes when the pointer leaves the box.
 - `Ui::command`, which declares a command as a frame is built and returns true in the frame where it runs. A command exists while frames keep declaring it. Pressing its chord, such as `ctrl+o`, runs it. A key without Ctrl, Alt or Super goes to a focused field before any chord is matched, and a key that matches no chord goes to the focused box. A debug build panics on a chord that does not parse and on a second command with the same title.
-- The command palette, which `Ui::open_palette` and Ctrl+Shift+P open. It lists the commands of the last frame with their chords in key caps, and keeps those whose title holds the typed text, in any letter case. Up and Down move the selection. Enter or a click runs a command, and Escape or a press outside the palette closes it. It is drawn in the large style over the darkened window, as a dialog is.
+- The command palette, which `Ui::open_palette` and Ctrl+Shift+P open. It lists the titles of the commands of the last frame, and keeps those whose title holds the typed text, in any letter case. Up and Down move the selection. Enter or a click runs a command, and Escape or a press outside the palette closes it. It is drawn in the large style over the darkened window, as a dialog is.
 - `Ui::set_chords`, which gives commands the chords from the `[keys]` table of the settings in place of the ones in the code. `App` passes them at start and whenever the settings file changes.
 - Commands that `Ui::panes` declares for the focused pane. They focus the pane in a direction, swap it with its neighbour in a direction, zoom it, ask to close it through `PanesSignal::close`, and show its next or previous tab. They have no chords unless the settings give them some.
 - `Chord` implements `Display`, which writes a chord as `Chord::parse` reads it.
@@ -98,6 +98,11 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - A key with no Ctrl, Alt or Super goes to a focused box that calls `Ui::take_keys`, such as a menu, a dropdown's menu, a dialog or a colour picker's popup, before a command bound to the key. A chord with Ctrl, Alt or Super still runs its command.
 - `Ui::menu` and `Ui::menu_button` return a `MenuSignal`, which holds the entry that ran and the entry the menu highlights while it stays open. The arrow keys and the pointer both move that highlight, so an app can show a preview of the entry under the pointer.
 - `TabsSignal` holds the tab the pointer is over with its `Signal`, so `Ui::tooltip` can show text by each tab. `examples/widgets.rs` gives each tab a tooltip.
+- Tab and Shift+Tab move a dialog's selection to the next or the previous choice, round from the last to the first.
+
+### Removed
+
+- Key hints. The command palette loses its line naming Enter and Escape. The palette's rows and a menu's rows no longer show chords. A dialog's choices lose their key caps. `MenuEntry::chord` goes. `Choice::key` goes, and a letter no longer makes a choice. `Style` loses `key_radius`, `key_padding`, `key_rise`, `key_drop` and `hint_above`. The examples and the README no longer name a key to press.
 
 ## [0.1.0] - 2026-11-26
 

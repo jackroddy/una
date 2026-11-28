@@ -6,7 +6,7 @@ use crate::grid::{Point, Rect, Size};
 use crate::input::{Event, Key, KeyEvent};
 use crate::scene::Face;
 use crate::text::columns;
-use crate::theme::{Palette, Rgba, SHADOW, mix};
+use crate::theme::{Palette, Rgba, SHADOW};
 
 /// How long a dialog's choices take no input after it opens.
 const ARMED_MS: u64 = 500;
@@ -33,9 +33,6 @@ const CHEVRON_ICON: char = '\u{f0140}';
 pub struct MenuEntry<'a> {
     pub label: &'a str,
     pub icon: Option<char>,
-
-    /// A key chord shown at the row's right.
-    pub chord: Option<&'a str>,
     pub destructive: bool,
 
     /// A second click is needed, and the row shows this text while it waits.
@@ -44,12 +41,11 @@ pub struct MenuEntry<'a> {
 }
 
 impl<'a> MenuEntry<'a> {
-    /// An available entry showing `label`, with no icon, chord or confirm text.
+    /// An available entry showing `label`, with no icon or confirm text.
     pub fn new(label: &'a str) -> MenuEntry<'a> {
         MenuEntry {
             label,
             icon: None,
-            chord: None,
             destructive: false,
             confirm: None,
             available: true,
@@ -80,9 +76,6 @@ pub enum Answer {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Choice<'a> {
     pub label: &'a str,
-
-    /// The key that makes the choice, shown in a key cap.
-    pub key: char,
     pub destructive: bool,
 }
 
@@ -126,9 +119,6 @@ struct Rest {
 pub(super) struct Row<'a> {
     pub icon: Option<char>,
     pub label: &'a str,
-
-    /// The text of a key cap at the row's right.
-    pub cap: Option<&'a str>,
     pub destructive: bool,
     pub available: bool,
     pub selected: bool,
@@ -169,13 +159,12 @@ pub(super) fn move_selection(key: &KeyEvent, selected: &mut usize, count: usize)
     true
 }
 
-/// A box of a row's `text`, `rise` pixels below the row's key cap.
-pub(super) fn row_text(text: &str, face: Face, width: Length, rise: i32, color: Rgba) -> Spec<'_> {
+/// A box of a row's `text`.
+pub(super) fn row_text(text: &str, face: Face, width: Length, color: Rgba) -> Spec<'_> {
     Spec {
         text,
         width,
         height: Length::Text,
-        pad: [0, rise, 0, 0],
         face,
         look: Look {
             text: Some(color),
@@ -307,7 +296,6 @@ impl Ui {
                     let row = Row {
                         icon: entry.icon,
                         label: entry.confirm.filter(|_| armed).unwrap_or(entry.label),
-                        cap: entry.chord,
                         destructive: entry.destructive || armed,
                         available: entry.available,
                         selected: index == menu.selected,
@@ -349,14 +337,9 @@ impl Ui {
         } else {
             0
         };
-        let chord = (entries.iter())
-            .filter_map(|entry| entry.chord)
-            .map(|chord| self.cap_width(style, chord) + 2 * cell.width)
-            .max()
-            .unwrap_or(0);
         let padding = style.px(self, style.padding);
         let side = padding + style.px(self, style.inset);
-        let width = longest.max(MENU_COLUMNS) * cell.width + icon + chord + 2 * side;
+        let width = longest.max(MENU_COLUMNS) * cell.width + icon + 2 * side;
         let height = 2 * padding + entries.len() as i32 * style.px(self, style.row);
         Size {
             width: width.min(self.window.width),
@@ -451,7 +434,9 @@ impl Ui {
     }
 
     /// A modal question. Returns the answer once there is one. Its choices
-    /// take no input for the first half second after it opens.
+    /// take no input for the first half second after it opens. Up, Down and
+    /// Tab select a choice. Enter makes the selected choice and Escape
+    /// dismisses the dialog.
     pub fn dialog(
         &mut self,
         id: Id,
@@ -470,18 +455,32 @@ impl Ui {
             self.wake_at(opened + ARMED_MS);
         }
         self.route.focus = id;
+        let count = choices.len();
+
+        // the route turns Tab into a focus move among the modal
+        // layer's boxes, and the dialog's box is the only one there,
+        // so the dialog reads Tab from the events
+        for event in &self.events {
+            if let Event::Key(key) = event
+                && key.pressed
+                && key.key == Key::Tab
+                && !key.mods.ctrl
+                && !key.mods.alt
+                && !key.mods.logo
+                && count > 0
+            {
+                let step = if key.mods.shift { count - 1 } else { 1 };
+                asking.selected = (asking.selected + step) % count;
+            }
+        }
         let mut answer = None;
         for key in self.take_keys(id) {
-            move_selection(&key, &mut asking.selected, choices.len());
-            let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.logo;
+            move_selection(&key, &mut asking.selected, count);
             answer = match key.key {
                 Key::Escape => Some(Answer::Dismissed),
-                Key::Enter if armed && asking.selected < choices.len() => {
+                Key::Enter if armed && asking.selected < count => {
                     Some(Answer::Choice(asking.selected))
                 }
-                Key::Char(typed) if armed && plain => (choices.iter())
-                    .position(|choice| choice.key.to_ascii_lowercase() == typed)
-                    .map(Answer::Choice),
                 _ => None,
             };
             if answer.is_some() {
@@ -576,11 +575,9 @@ impl Ui {
                         ui.leaf(line(detail, style.face, dim_text, pad));
                     }
                     for (index, choice) in choices.iter().enumerate() {
-                        let mut key = [0; 4];
                         let row = Row {
                             icon: None,
                             label: choice.label,
-                            cap: Some(choice.key.encode_utf8(&mut key)),
                             destructive: choice.destructive,
                             available: armed,
                             selected: index == asking.selected,
@@ -769,7 +766,7 @@ impl Ui {
     pub(super) fn overlay_row(&mut self, style: &Style, id: Id, row: &Row) -> Signal {
         let cell = self.metrics.cell(style.face);
         let px = |length| style.px(self, length);
-        let (height, gap, rise) = (px(style.row), px(style.fill_gap), px(style.key_rise));
+        let (height, gap) = (px(style.row), px(style.fill_gap));
         let inset = px(style.inset);
         let (fill, text, icon) = row_colors(&self.palette, row);
         let face = if row.selected && row.available {
@@ -784,7 +781,7 @@ impl Ui {
             ..Spec::default()
         };
         let available = row.available && id != Id::NONE;
-        let top = ((height - cell.height) / 2 - gap - rise).max(0);
+        let top = ((height - cell.height) / 2 - gap).max(0);
         let entry = Spec {
             id: if available { id } else { Id::NONE },
             flow: Flow::Row,
@@ -806,71 +803,12 @@ impl Ui {
                     let mut buffer = [0; 4];
                     let glyph = glyph.encode_utf8(&mut buffer);
                     let width = Length::Cells(ICON_COLUMNS);
-                    ui.leaf(row_text(glyph, Face::Icon, width, rise, icon));
+                    ui.leaf(row_text(glyph, Face::Icon, width, icon));
                 }
-                ui.leaf(row_text(row.label, face, Length::Fill(1), rise, text));
-                if let Some(cap) = row.cap {
-                    ui.key_cap(style, cap, row.available);
-                }
+                ui.leaf(row_text(row.label, face, Length::Fill(1), text));
             });
         });
         signal
-    }
-
-    /// The width of a key cap holding `text`.
-    fn cap_width(&self, style: &Style, text: &str) -> i32 {
-        let cell = self.metrics.cell(style.face);
-        columns(text) as i32 * cell.width + 2 * style.px(self, style.key_padding)
-    }
-
-    /// `text` in a key cap, with an edge drawn under it, dimmed unless
-    /// `available`.
-    pub(super) fn key_cap(&mut self, style: &Style, text: &str, available: bool) {
-        let palette = &self.palette;
-        let (edge, color) = if available {
-            (palette.border, palette.light_foreground)
-        } else {
-            let edge = mix(palette.border, palette.lighter_background, 0.5);
-            (edge, palette.muted)
-        };
-        let fill = palette.dark_background;
-        let px = |length| style.px(self, length);
-        let (radius, rise, drop) = (px(style.key_radius), px(style.key_rise), px(style.key_drop));
-        let padding = px(style.key_padding);
-        let outer = Spec {
-            pad: [0, 0, 0, drop],
-            ..Spec::default()
-        };
-        let under = Spec {
-            width: Length::Fill(1),
-            height: Length::Fill(1),
-            float: Some(Point { x: 0, y: drop }),
-            radius,
-            look: Look {
-                fill: Some(edge),
-                border: Some(edge),
-                ..Look::default()
-            },
-            ..Spec::default()
-        };
-        let cap = Spec {
-            text,
-            width: Length::Text,
-            height: Length::Text,
-            pad: [padding, rise, padding, rise],
-            face: style.face,
-            radius,
-            look: Look {
-                fill: Some(fill),
-                border: Some(edge),
-                text: Some(color),
-            },
-            ..Spec::default()
-        };
-        self.group(outer, |ui| {
-            ui.leaf(under);
-            ui.leaf(cap);
-        });
     }
 }
 
@@ -878,7 +816,7 @@ impl Ui {
 mod tests {
     use super::super::test::{Frame, chord, click, frames, key, move_to, press};
     use super::super::*;
-    use crate::input::{Event, Key};
+    use crate::input::{Event, Key, KeyEvent, Mods};
     use crate::scene::Shape;
 
     const WINDOW: Size = Size {
@@ -1172,19 +1110,16 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_shows_its_icon_before_its_label_and_its_chord_in_a_key_cap_at_its_right() {
+    fn an_entry_shows_its_icon_before_its_label() {
         let mut entries = entries();
         entries[0].icon = Some('\u{f0190}');
-        entries[0].chord = Some("ctrl+x");
         let (frames, _, rects) = run_menu(WINDOW, AT, &entries, vec![(0, vec![]); 2]);
 
-        // the cap is its six columns and its padding, two cells clear of
-        // the label, and the icon takes three columns
-        let width = 19 * 10 + 30 + (60 + 2 * 4 + 20) + 2 * (7 + 7);
+        // the icon takes three columns beside the label's longest
+        let width = 19 * 10 + 30 + 2 * (7 + 7);
         assert_eq!(rects[1].unwrap().width, width);
         assert_eq!(drawn(&frames[1], "\u{f0190}").0, Face::Icon);
         assert_eq!(frames[1].rect_of("Cut").x, 100 + 7 + 7 + 30);
-        assert_eq!(frames[1].rect_of("ctrl+x").right(), 100 + width - 7 - 7);
     }
 
     #[test]
@@ -1259,7 +1194,7 @@ mod tests {
             runs.extend(ui.menu_button("File", &entries()).ran);
         });
         assert!(!frames[0].shows("Cut"));
-        assert_eq!(frames[1].rect_of("Cut").y, 24 + 7 + 1);
+        assert_eq!(frames[1].rect_of("Cut").y, 24 + 7 + 2);
         assert!(!frames[2].shows("Cut"));
         assert!(frames[3].shows("Cut"));
         assert!(!frames[4].shows("Cut"));
@@ -1285,7 +1220,7 @@ mod tests {
         assert_eq!(frames[0].rect_of("red"), rect(7, 2, 50, 20));
         assert_eq!(frames[1].rects_of("red").len(), 2);
         assert_eq!(drawn(&frames[1], "green").0, Face::Chrome);
-        assert_eq!(frames[1].rect_of("blue").y, 24 + 7 + 2 * 24 + 1);
+        assert_eq!(frames[1].rect_of("blue").y, 24 + 7 + 2 * 24 + 2);
         assert_eq!(selected, 2);
         assert!(frames[2].shows("blue"));
         assert!(!frames[2].shows("red"));
@@ -1294,17 +1229,14 @@ mod tests {
     const CHOICES: [Choice; 3] = [
         Choice {
             label: "Save",
-            key: 's',
             destructive: false,
         },
         Choice {
             label: "Discard",
-            key: 'd',
             destructive: true,
         },
         Choice {
             label: "Cancel",
-            key: 'c',
             destructive: false,
         },
     ];
@@ -1406,18 +1338,46 @@ mod tests {
     }
 
     #[test]
-    fn the_key_caps_and_escape_answer_and_other_keys_do_not() {
+    fn escape_dismisses_the_dialog_and_a_letter_does_nothing() {
         let steps = vec![
             (0, vec![]),
             (600, press_key(Key::Char('c'))),
             (601, press_key(Key::Char('s'))),
-            (602, press_key(Key::Char('x'))),
-            (603, press_key(Key::Escape)),
+            (602, press_key(Key::Escape)),
         ];
         let (frames, answers, _) = ask(WINDOW, "", steps);
-        let expected = [Answer::Choice(2), Answer::Choice(0), Answer::Dismissed];
-        assert_eq!(answers, expected);
-        assert!(frames[0].shows("d"));
+        assert_eq!(answers, [Answer::Dismissed]);
+        for cap in ["s", "d", "c"] {
+            assert!(!frames[0].shows(cap));
+        }
+    }
+
+    #[test]
+    fn tab_selects_the_next_choice_and_shift_tab_the_one_before_each_around_the_ends() {
+        let shift_tab = Event::Key(KeyEvent {
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+            ..key(Key::Tab)
+        });
+        let steps = vec![
+            (0, vec![]),
+            (600, press_key(Key::Tab)),
+            (601, press_key(Key::Tab)),
+            (602, press_key(Key::Tab)),
+            (603, vec![shift_tab]),
+            (604, press_key(Key::Enter)),
+        ];
+        let (frames, answers, _) = ask(WINDOW, "", steps);
+        let bold = |frame: &Frame| {
+            (CHOICES.iter())
+                .position(|choice| drawn(frame, choice.label).0 == Face::MenuBold)
+                .unwrap()
+        };
+        let selected: Vec<usize> = frames[1..5].iter().map(bold).collect();
+        assert_eq!(selected, [1, 2, 0, 2]);
+        assert_eq!(answers, [Answer::Choice(2)]);
     }
 
     #[test]
