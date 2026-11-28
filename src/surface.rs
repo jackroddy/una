@@ -241,6 +241,12 @@ impl Presented {
 /// What runs once una no longer shows a dmabuf, when this value drops.
 pub(crate) struct Released(Option<Box<dyn FnOnce() + Send>>);
 
+impl Released {
+    pub(crate) fn new(released: impl FnOnce() + Send + 'static) -> Released {
+        Released(Some(Box::new(released)))
+    }
+}
+
 impl Drop for Released {
     fn drop(&mut self) {
         if let Some(released) = self.0.take() {
@@ -390,7 +396,7 @@ impl Surface {
         released: impl FnOnce() + Send + 'static,
     ) -> Result<(), DmabufError> {
         check(lock(&DMABUF_FORMATS).as_deref(), &dmabuf)?;
-        let released = Released(Some(Box::new(released)));
+        let released = Released::new(released);
         self.replace(Presented::Dmabuf(dmabuf, released));
         Ok(())
     }
@@ -862,9 +868,9 @@ mod tests {
         let ran = Arc::new(AtomicU64::new(0));
         let mut surface = Surface::new();
         let counter = ran.clone();
-        let released = Released(Some(Box::new(move || {
+        let released = Released::new(move || {
             counter.fetch_add(1, Ordering::Relaxed);
-        })));
+        });
         surface.replace(Presented::Dmabuf(dmabuf(1, 0, 1), released));
         assert_eq!(ran.load(Ordering::Relaxed), 0);
         surface.present(Buffer::new(1, 1, Format::Rgba));

@@ -24,6 +24,7 @@ pub(super) struct Surfaces {
     subcompositor: SubcompositorState,
     viewporter: WpViewporter,
     panes: HashMap<u64, Pane>,
+    retired: Retired,
 }
 
 /// One pane's subsurface.
@@ -37,9 +38,6 @@ struct Pane {
 
     /// `buffer` is not yet attached.
     fresh: bool,
-
-    /// Buffers replaced while the compositor still held them.
-    retired: Vec<Attached>,
 
     /// Where the pane was last committed, or `None` while it is hidden.
     shown: Option<Placement>,
@@ -65,14 +63,34 @@ enum Backing {
 }
 
 impl Attached {
-    /// Destroys the `wl_buffer`, and reuses its memory once the compositor
-    /// no longer reads it.
+    /// Destroys the `wl_buffer`, and reuses its memory.
     fn destroy(self) {
         self.wl_buffer.destroy();
-        if let Backing::Memory(memory) = self.backing
-            && !self.busy
-        {
+        if let Backing::Memory(memory) = self.backing {
             surface::recycle(memory);
+        }
+    }
+}
+
+/// Buffers una no longer shows that the compositor still holds.
+#[derive(Default)]
+struct Retired(Vec<Attached>);
+
+impl Retired {
+    /// Destroys `buffer` now, or once the compositor releases it if it
+    /// holds it.
+    fn add(&mut self, buffer: Attached) {
+        if buffer.busy {
+            self.0.push(buffer);
+        } else {
+            buffer.destroy();
+        }
+    }
+
+    /// Destroys the buffer `wl_buffer` names, if it is here.
+    fn release(&mut self, wl_buffer: &WlBuffer) {
+        if let Some(index) = (self.0.iter()).position(|old| &old.wl_buffer == wl_buffer) {
+            self.0.swap_remove(index).destroy();
         }
     }
 }
@@ -83,6 +101,7 @@ impl Surfaces {
             subcompositor,
             viewporter,
             panes: HashMap::new(),
+            retired: Retired::default(),
         }
     }
 }
@@ -108,7 +127,7 @@ impl Window {
         }
         for number in surface::take_dropped() {
             if let Some(pane) = self.surfaces.panes.remove(&number) {
-                pane.destroy();
+                pane.destroy(&mut self.surfaces.retired);
             }
         }
     }
@@ -128,11 +147,7 @@ impl Window {
         let pane = (self.surfaces.panes.get_mut(&frame.number)).expect("made above");
         if let Some(attached) = attached {
             if let Some(old) = pane.buffer.take() {
-                if old.busy {
-                    pane.retired.push(old);
-                } else {
-                    old.destroy();
-                }
+                self.surfaces.retired.add(old);
             }
             pane.buffer = attached;
             pane.fresh = true;
@@ -158,7 +173,6 @@ impl Window {
             viewport,
             buffer: None,
             fresh: false,
-            retired: Vec::new(),
             shown: None,
         }
     }
@@ -228,7 +242,7 @@ impl Window {
         })
     }
 
-    /// Marks a pane's buffer as released, and reuses a replaced one.
+    /// Marks a pane's buffer as released, or destroys a retired one.
     pub(super) fn release(&mut self, wl_buffer: &WlBuffer) {
         for pane in self.surfaces.panes.values_mut() {
             if let Some(buffer) = &mut pane.buffer
@@ -237,13 +251,8 @@ impl Window {
                 buffer.busy = false;
                 return;
             }
-            if let Some(index) = (pane.retired.iter()).position(|old| &old.wl_buffer == wl_buffer) {
-                let mut old = pane.retired.swap_remove(index);
-                old.busy = false;
-                old.destroy();
-                return;
-            }
         }
+        self.surfaces.retired.release(wl_buffer);
     }
 }
 
@@ -285,12 +294,12 @@ impl Pane {
         self.surface.commit();
     }
 
-    fn destroy(self) {
+    fn destroy(self, retired: &mut Retired) {
         self.viewport.destroy();
         self.subsurface.destroy();
         self.surface.destroy();
-        for buffer in self.buffer.into_iter().chain(self.retired) {
-            buffer.destroy();
+        if let Some(buffer) = self.buffer {
+            retired.add(buffer);
         }
     }
 }
@@ -310,5 +319,65 @@ impl Dispatch2<WlBuffer, Window> for Release {
         if let wl_buffer::Event::Release = event {
             window.release(wl_buffer);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use rustix::fs::{MemfdFlags, memfd_create};
+    use wayland_client::protocol::wl_shm::WlShm;
+
+    use super::*;
+
+    /// A `wl_buffer` on a connection with nothing at its other end.
+    fn unread_wl_buffer() -> (Connection, UnixStream, WlBuffer) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(ours).unwrap();
+        let queue = connection.new_event_queue::<Window>();
+        let handle = queue.handle();
+        let registry = connection.display().get_registry(&handle, Silent);
+        let shm: WlShm = registry.bind(1, 1, &handle, Silent);
+        let file = memfd_create("una-test", MemfdFlags::CLOEXEC).unwrap();
+        let pool = shm.create_pool(file.as_fd(), 4, &handle, Silent);
+        let wl_buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Argb8888, &handle, Silent);
+        (connection, theirs, wl_buffer)
+    }
+
+    /// A dmabuf's `Attached`, and whether its `released` has run.
+    fn dmabuf_attached(wl_buffer: WlBuffer, busy: bool) -> (Attached, Arc<AtomicBool>) {
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let attached = Attached {
+            wl_buffer,
+            backing: Backing::Dmabuf {
+                _released: Released::new(move || flag.store(true, Ordering::Relaxed)),
+            },
+            busy,
+        };
+        (attached, ran)
+    }
+
+    #[test]
+    fn a_dmabuf_the_compositor_holds_runs_its_released_only_once_the_compositor_releases_it() {
+        let (_connection, _socket, wl_buffer) = unread_wl_buffer();
+        let (attached, ran) = dmabuf_attached(wl_buffer.clone(), true);
+        let mut retired = Retired::default();
+        retired.add(attached);
+        assert!(!ran.load(Ordering::Relaxed));
+        retired.release(&wl_buffer);
+        assert!(ran.load(Ordering::Relaxed));
+        assert!(retired.0.is_empty());
+    }
+
+    #[test]
+    fn a_dmabuf_the_compositor_does_not_hold_runs_its_released_when_retired() {
+        let (_connection, _socket, wl_buffer) = unread_wl_buffer();
+        let (attached, ran) = dmabuf_attached(wl_buffer, false);
+        Retired::default().add(attached);
+        assert!(ran.load(Ordering::Relaxed));
     }
 }
