@@ -562,6 +562,10 @@ pub struct Ui {
     /// The boxes this build has called `Ui::take_keys` for.
     key_takers: HashSet<Id>,
 
+    /// Each `text` view of this build, with the width of its cell and
+    /// what `Ui::text_columns` gave for it during the build.
+    text_widths: Vec<(Id, i32, Option<usize>)>,
+
     /// The chords the settings give to commands, by id.
     chords: HashMap<String, Option<Chord>>,
 
@@ -632,6 +636,7 @@ impl Ui {
             group: None,
             query_read: Cell::new(false),
             key_takers: HashSet::new(),
+            text_widths: Vec::new(),
             chords: HashMap::new(),
             running: None,
             command_palette: None,
@@ -646,7 +651,8 @@ impl Ui {
 
     /// Runs one frame of `build` and draws it. A frame with events is
     /// built again with no events, and so is a frame in which an
-    /// app-drawn pane changed size, and the last build is drawn.
+    /// app-drawn pane or a `text` view changed size, and the last build
+    /// is drawn.
     pub fn frame(&mut self, input: FrameInput, mut build: impl FnMut(&mut Ui)) -> Scene {
         let twice = !input.events.is_empty();
         let (window, scale, metrics, now_ms) =
@@ -673,7 +679,7 @@ impl Ui {
         if twice {
             again(self);
         }
-        if self.surface_resized() {
+        if self.surface_resized() || self.text_resized() {
             again(self);
         }
         self.end()
@@ -697,6 +703,7 @@ impl Ui {
         self.group = None;
         self.query_read.set(false);
         self.key_takers.clear();
+        self.text_widths.clear();
         self.route.take(&self.events, &self.last);
         self.boxes.clear();
         self.roots = [None; 4];
@@ -711,7 +718,7 @@ impl Ui {
 
     /// Draws the last build.
     fn end(&mut self) -> Scene {
-        if self.surface_resized() {
+        if self.surface_resized() || self.text_resized() {
             self.requests.again = true;
         }
         self.place_surfaces();

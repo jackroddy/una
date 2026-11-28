@@ -34,6 +34,8 @@ impl Ui {
         let face = self.style.face;
         let cell = self.metrics.cell(face);
         let row_height = cell.height.max(1);
+        let seen = self.columns_of(id, cell.width.max(1));
+        self.text_widths.push((id, cell.width.max(1), seen));
         let bar_id = if self.disabled || id == Id::NONE {
             Id::NONE
         } else {
@@ -80,9 +82,19 @@ impl Ui {
     /// view with this id was in the last frame, or `None` before it has
     /// been laid out.
     pub fn text_columns(&self, id: Id) -> Option<usize> {
-        let cell = self.metrics.cell(self.style.face).width.max(1);
+        self.columns_of(id, self.metrics.cell(self.style.face).width.max(1))
+    }
+
+    fn columns_of(&self, id: Id, cell_width: i32) -> Option<usize> {
         self.rect(id)
-            .map(|rect| (rect.width / cell).max(0) as usize)
+            .map(|rect| (rect.width / cell_width).max(0) as usize)
+    }
+
+    /// Whether a `text` view of the last build is a different number of
+    /// columns wide than `text_columns` gave for it during that build.
+    pub(super) fn text_resized(&self) -> bool {
+        (self.text_widths.iter())
+            .any(|&(id, cell_width, seen)| self.columns_of(id, cell_width) != seen)
     }
 
     /// The runs of one line of a `text` view, each in cells of the size `cell`.
@@ -131,7 +143,7 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test::{frame, frames};
+    use super::super::test::{Frame, frames, frames_sized};
     use super::super::*;
     use crate::input::Event;
     use crate::scene::{Face, Shape};
@@ -144,6 +156,12 @@ mod tests {
     const RED: Rgba = [1.0, 0.0, 0.0, 1.0];
     const BLUE: Rgba = [0.0, 0.0, 1.0, 1.0];
     const GREY: Rgba = [0.5, 0.5, 0.5, 1.0];
+
+    // not `test::frame`, which builds once, as the first frame of a
+    // text view builds twice to learn the view's width
+    fn first_frame(build: impl FnMut(&mut Ui)) -> Frame {
+        frames(WINDOW, vec![(0, vec![])], build).pop().unwrap()
+    }
 
     fn run(text: &str) -> Run<'_> {
         Run {
@@ -209,7 +227,7 @@ mod tests {
                 ..run(" b")
             },
         ];
-        let frame = frame(WINDOW, |ui| {
+        let frame = first_frame(|ui| {
             let id = ui.id("text");
             ui.text(id, &[Line { runs: &runs }], Length::Fill(1));
         });
@@ -227,7 +245,7 @@ mod tests {
     #[test]
     fn a_run_shows_a_double_hash_as_text() {
         let runs = [run("## heading")];
-        let frame = frame(WINDOW, |ui| {
+        let frame = first_frame(|ui| {
             let id = ui.id("text");
             ui.text(id, &[Line { runs: &runs }], Length::Fill(1));
         });
@@ -249,7 +267,7 @@ mod tests {
             },
         ];
         let lines = [Line { runs: &[] }, Line { runs: &runs }];
-        let frame = frame(WINDOW, |ui| {
+        let frame = first_frame(|ui| {
             let id = ui.id("text");
             ui.text(id, &lines, Length::Fill(1));
         });
@@ -308,6 +326,22 @@ mod tests {
             numbered(ui, count, Length::Cells(4));
             count = 10;
         });
-        assert_eq!(columns, [None, Some(20), Some(19)]);
+        assert_eq!(columns, [None, Some(20), Some(19), Some(19)]);
+    }
+
+    #[test]
+    fn a_frame_builds_again_when_a_text_view_is_a_new_number_of_columns_wide() {
+        let small = Size {
+            width: 200,
+            height: 300,
+        };
+        let steps = vec![(small, 0, vec![]), (WINDOW, 0, vec![]), (WINDOW, 0, vec![])];
+        let mut columns = Vec::new();
+        frames_sized([None, None], steps, |ui| {
+            let id = ui.id("text");
+            columns.push(ui.text_columns(id));
+            ui.text(id, &[Line { runs: &[] }], Length::Fill(1));
+        });
+        assert_eq!(columns, [None, Some(20), Some(20), Some(40), Some(40)]);
     }
 }
