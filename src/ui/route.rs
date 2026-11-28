@@ -249,7 +249,7 @@ impl Route {
     }
 
     /// The focused box, while it is in the last build and not under a modal.
-    fn focused<'t>(&self, tree: &'t Tree) -> Option<&'t Node> {
+    pub fn focused<'t>(&self, tree: &'t Tree) -> Option<&'t Node> {
         (tree.find(self.focus)).filter(|node| tree.takes_input(node))
     }
 

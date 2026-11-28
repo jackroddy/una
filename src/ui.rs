@@ -1009,6 +1009,22 @@ impl Ui {
         self.route.focus = id;
     }
 
+    /// Whether the focused box takes typed text, as a field, an editor or
+    /// a terminal does. It answers from the last build's boxes, as the keys
+    /// of this build were routed.
+    pub fn typing(&self) -> bool {
+        (self.route.focused(&self.last)).is_some_and(|node| node.types || node.terminal)
+    }
+
+    /// Whether the last build had boxes on `Layer::Popup` or `Layer::Modal`,
+    /// such as an open menu, dialog, palette or file picker.
+    pub fn overlay_open(&self) -> bool {
+        [Layer::Popup, Layer::Modal].into_iter().any(|layer| {
+            self.last.roots[layer as usize]
+                .is_some_and(|root| self.last.boxes[root].first_child.is_some())
+        })
+    }
+
     /// Whether the compositor asked the window to close in this build.
     /// Calling it keeps una from closing the window on its own.
     pub fn close_requested(&self) -> bool {
@@ -1058,6 +1074,7 @@ impl Ui {
 mod tests {
     use super::test::{self, frame, frames};
     use super::*;
+    use crate::input::Key;
     use crate::scene::Shape;
 
     const WINDOW: Size = Size {
@@ -1593,5 +1610,54 @@ mod tests {
                 height: 25
             }
         );
+    }
+
+    #[test]
+    fn typing_is_true_while_a_field_has_focus_and_false_on_a_button() {
+        let tab = Event::Key(test::key(Key::Tab));
+        let steps = vec![(0, vec![]), (1, vec![tab.clone()]), (2, vec![tab])];
+        let mut seen = Vec::new();
+        let mut text = String::new();
+        frames(WINDOW, steps, |ui| {
+            seen.push((ui.now_ms(), ui.typing()));
+            let id = ui.id("field");
+            ui.field(id, &mut text, "");
+            ui.button("ok");
+        });
+        assert_eq!(
+            seen,
+            [(0, false), (1, true), (1, true), (2, false), (2, false)]
+        );
+    }
+
+    #[test]
+    fn the_palette_counts_as_an_open_overlay_and_its_filter_field_as_typing() {
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![test::chord("ctrl+shift+p")]),
+            (2, vec![]),
+        ];
+        let mut seen = Vec::new();
+        frames(WINDOW, steps, |ui| {
+            seen.push((ui.overlay_open(), ui.typing()));
+        });
+        assert_eq!(seen.first(), Some(&(false, false)));
+        assert_eq!(seen.last(), Some(&(true, true)));
+    }
+
+    #[test]
+    fn overlay_open_reports_a_menu_from_the_build_after_it_opens_until_it_closes() {
+        let escape = Event::Key(test::key(Key::Escape));
+        let steps = vec![(0, vec![]), (1, vec![]), (2, vec![escape]), (3, vec![])];
+        let mut seen = Vec::new();
+        frames(WINDOW, steps, |ui| {
+            seen.push(ui.overlay_open());
+            let id = ui.id("menu");
+            if ui.now_ms() == 0 {
+                ui.open_menu(id, Point { x: 10, y: 10 });
+            }
+            ui.menu(id, &[MenuEntry::new("Cut")]);
+        });
+        assert_eq!(seen, [false, true, true, false, false]);
     }
 }
