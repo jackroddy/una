@@ -74,7 +74,7 @@ impl App {
             .insert_source(source, |_, _, window: &mut Window| window.request_frame())
             .map_err(|error| Error::Connect(error.error.to_string()))?;
         let settings = Settings::load();
-        let theme = Theme::load();
+        let theme = Theme::load(&settings);
         let scale = window.scale();
         let fonts = load_fonts(&settings, scale).ok_or(Error::NoFont)?;
         let mut ui = Ui::new();
@@ -226,15 +226,17 @@ impl App {
     /// Reads the theme and settings files again, and asks for a frame
     /// when either changed.
     fn refresh(&mut self) {
-        if self.theme.refresh() {
-            self.ui.set_palette(self.theme.palette.clone());
-            self.window.request_paint();
-        }
         if self.settings.refresh() {
             self.ui
                 .set_settings_pane_modifier(self.settings.pane_modifier);
             self.ui.set_chords(self.settings.keys.clone());
             self.fonts_scale = None;
+            self.window.request_paint();
+        }
+
+        // after the settings, which name the colours file
+        if self.theme.refresh(&self.settings) {
+            self.ui.set_palette(self.theme.palette.clone());
             self.window.request_paint();
         }
     }

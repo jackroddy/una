@@ -18,9 +18,9 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Painter`, which draws a `Scene` with OpenGL ES 3, keeping glyphs in an atlas and drawing them unscaled on whole pixels.
 - The grid types `CellRect`, `Rect`, `Point` and `Size`.
 - `Fonts`, which loads a monospace font and rasterizes one glyph at a time as a coverage mask. A character the font lacks is drawn from another installed font.
-- `Settings`, the font, sizes, pane modifier and key chords every una app shares, read from `una/una.toml` in the user's config directory and read again when the file changes. `Fonts::load` takes the font family.
+- `Settings`, the font, sizes, pane modifier, key chords, colours file and colours every una app shares, read from `una/una.toml` in the user's config directory and read again when the file changes. `Fonts::load` takes the font family.
 - `columns`, the number of cells a string takes, with wide characters taking two.
-- `Palette`, the colours of an Omarchy theme, and `Theme`, which reads the current Omarchy theme and reads it again when the file changes.
+- `Palette`, the colours una draws in, and `Theme`, which builds it. `theme` in `una.toml` names a colours file, and `[colors]` sets single colours over it. Every `Palette` field has a key, in the file and in `[colors]` alike. With neither, una draws in its built-in colours. una reads the colours file again when it changes, and follows `theme` when it changes to another file.
 - `Ui`, the tree of boxes an app rebuilds every frame. `leaf` and `group` add a box from a `Spec` and return its `Signal`.
 - `Spec`, what a box is for one frame: its `Flow`, a `Length` on each axis, padding, text, `Align`, face, a `Look` for each state, and the input it takes.
 - Layout in whole pixels. Lengths are cells, pixels, the text, the children, or a weighted share with `Fill`. Nothing shrinks, and a clipping box cuts off what runs past it.

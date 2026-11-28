@@ -203,7 +203,8 @@ Every una app reads its settings from `una/una.toml` under
 `$XDG_CONFIG_HOME`, or under `~/.config` when that's unset. una reads the
 file again when it changes.
 
-This file sets every key to its default and gives one command a chord:
+This file sets each key that has a default to its default. It also gives
+one command a chord and sets one colour:
 
 ```toml
 # the font family
@@ -214,9 +215,16 @@ size = 14
 large_size = 20
 # the key held to show the pane bars and drag a pane: ctrl, alt, super or shift
 pane_modifier = "ctrl"
+# a colours file to draw in: ~/ is your home directory, and a relative path
+# starts in this file's directory (with no theme, una uses its own colours)
+# theme = "~/themes/dark.toml"
 
 [keys]
 pane.zoom = "ctrl+z"
+
+# colours set over the theme's, each as "#RRGGBB"
+[colors]
+accent = "#5BA0DA"
 ```
 
 A chord in `[keys]` replaces the default. Each key under `[keys]` is a
@@ -229,6 +237,24 @@ una's commands are:
 - `pane.move_left`, `pane.move_right`, `pane.move_up` and `pane.move_down`
 - `pane.zoom` and `pane.close`
 - `pane.next_tab` and `pane.previous_tab`
+
+A colours file is TOML with one colour per key, each as `"#RRGGBB"`. una reads it
+again when it changes. The `[colors]` table takes the same keys, and a key
+there replaces the file's colour. Where neither sets a key, una uses its own
+colour. The keys are:
+
+- `background`, `dark_background` and `lighter_background`
+- `foreground` and `light_foreground`
+- `accent`, `selection` and `muted`
+- `red`, `yellow`, `green`, `cyan` and `magenta`
+
+una blends a few more shades from those colours. You can set them by key
+too:
+
+- `faded_foreground`, `raised_background` and `border`
+- `light_red`, `light_yellow` and `light_green`
+- `mid_red`, `mid_yellow` and `mid_green`
+- `dark_red`, `dark_yellow` and `dark_green`
 
 ## license
 

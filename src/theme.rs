@@ -7,8 +7,8 @@ pub type Rgba = [f32; 4];
 
 pub const SHADOW: Rgba = [0.0, 0.0, 0.0, 0.4];
 
-/// The colours chrome is drawn in: an Omarchy theme's keys, under its
-/// names, and shades blended from them.
+/// The colours chrome is drawn in, each under the key that sets it in a
+/// colours file or in the settings' `[colors]` table.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Palette {
     pub accent: Rgba,
@@ -38,17 +38,57 @@ pub struct Palette {
     pub dark_green: Rgba,
 }
 
+/// The key of each `Palette` field.
+const COLOR_KEYS: [&str; 25] = [
+    "accent",
+    "selection",
+    "muted",
+    "background",
+    "dark_background",
+    "lighter_background",
+    "foreground",
+    "light_foreground",
+    "red",
+    "yellow",
+    "green",
+    "cyan",
+    "magenta",
+    "faded_foreground",
+    "raised_background",
+    "border",
+    "light_red",
+    "light_yellow",
+    "light_green",
+    "mid_red",
+    "mid_yellow",
+    "mid_green",
+    "dark_red",
+    "dark_yellow",
+    "dark_green",
+];
+
 impl Palette {
-    /// The palette of an Omarchy `colors.toml`, with a fixed colour for
+    /// The palette of a colours file's text, with the built-in colour for
     /// each key the text lacks or does not parse.
     pub fn from_theme(text: &str) -> Palette {
+        Palette::read(text, &[])
+    }
+
+    /// The palette of a colours file's text with `colors` laid over it.
+    fn read(text: &str, colors: &[(String, Rgba)]) -> Palette {
         let table: toml::Table = text.parse().unwrap_or_default();
-        let key = |name: &str, fallback: u32| {
-            table
-                .get(name)
-                .and_then(toml::Value::as_str)
-                .and_then(parse_hex)
-                .unwrap_or(hex(fallback))
+        let set = |name: &str| {
+            let inline = colors.iter().rev().find(|(key, _)| key == name);
+            inline.map(|&(_, colour)| colour).or_else(|| {
+                table
+                    .get(name)
+                    .and_then(toml::Value::as_str)
+                    .and_then(parse_hex)
+            })
+        };
+        let key = |name: &str, fallback: u32| set(name).unwrap_or(hex(fallback));
+        let blend = |name: &str, from: Rgba, to: Rgba, t: f32| {
+            set(name).unwrap_or_else(|| mix(from, to, t))
         };
         let background = key("background", 0x1F1A24);
         let lighter_background = key("lighter_background", 0x2B2436);
@@ -72,18 +112,18 @@ impl Palette {
             green,
             cyan: key("cyan", 0x57ABAD),
             magenta: key("magenta", 0xA26DC9),
-            faded_foreground: mix(foreground, background, 0.15),
-            raised_background: mix(background, lighter_background, 0.15),
-            border: mix(selection, muted, 1.0 / 3.0),
-            light_red: mix(red, foreground, 0.45),
-            light_yellow: mix(yellow, foreground, 0.45),
-            light_green: mix(green, foreground, 0.45),
-            mid_red: mix(background, red, 0.28),
-            mid_yellow: mix(background, yellow, 0.28),
-            mid_green: mix(background, green, 0.28),
-            dark_red: mix(background, red, 0.15),
-            dark_yellow: mix(background, yellow, 0.15),
-            dark_green: mix(background, green, 0.15),
+            faded_foreground: blend("faded_foreground", foreground, background, 0.15),
+            raised_background: blend("raised_background", background, lighter_background, 0.15),
+            border: blend("border", selection, muted, 1.0 / 3.0),
+            light_red: blend("light_red", red, foreground, 0.45),
+            light_yellow: blend("light_yellow", yellow, foreground, 0.45),
+            light_green: blend("light_green", green, foreground, 0.45),
+            mid_red: blend("mid_red", background, red, 0.28),
+            mid_yellow: blend("mid_yellow", background, yellow, 0.28),
+            mid_green: blend("mid_green", background, green, 0.28),
+            dark_red: blend("dark_red", background, red, 0.15),
+            dark_yellow: blend("dark_yellow", background, yellow, 0.15),
+            dark_green: blend("dark_green", background, green, 0.15),
         }
     }
 }
@@ -94,57 +134,59 @@ impl Default for Palette {
     }
 }
 
-/// The palette in force, and the Omarchy theme file it was read from.
+/// The palette in force, built from the settings' colours file and their
+/// `[colors]` table.
 pub struct Theme {
     pub palette: Palette,
     path: Option<PathBuf>,
+    colors: Vec<(String, Rgba)>,
 
-    /// The theme file's modification time when it was last read, or
+    /// The colours file's modification time when it was last read, or
     /// `None` when there was no file.
     modified: Option<SystemTime>,
 }
 
 impl Theme {
-    /// Reads the Omarchy theme, or uses the built-in colours when there is none.
-    pub fn load() -> Theme {
-        Theme::from_file(omarchy_colors())
-    }
-
-    fn from_file(path: Option<PathBuf>) -> Theme {
+    /// The palette `settings` give, or the built-in colours when they set none.
+    pub fn load(settings: &Settings) -> Theme {
         let mut theme = Theme {
             palette: Palette::default(),
-            path,
+            path: None,
+            colors: Vec::new(),
             modified: None,
         };
-        theme.refresh();
+        theme.refresh(settings);
         theme
     }
 
-    /// Reads the file again if it changed. Returns true when the palette changed.
-    pub fn refresh(&mut self) -> bool {
-        let Some(path) = &self.path else {
-            return false;
-        };
-        let modified = std::fs::metadata(path)
-            .and_then(|file| file.modified())
-            .ok();
-        if modified == self.modified {
+    /// Builds the palette again if `settings` name another colours file or
+    /// set other `[colors]`, or if the file changed. Returns true when the
+    /// palette changed.
+    pub fn refresh(&mut self, settings: &Settings) -> bool {
+        let modified = settings.theme.as_ref().and_then(|path| {
+            std::fs::metadata(path)
+                .and_then(|file| file.modified())
+                .ok()
+        });
+        if settings.theme == self.path
+            && settings.colors == self.colors
+            && modified == self.modified
+        {
             return false;
         }
+        self.path = settings.theme.clone();
+        self.colors = settings.colors.clone();
         self.modified = modified;
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        let palette = Palette::from_theme(&text);
+        let text = (self.path.as_ref())
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        let palette = Palette::read(&text, &self.colors);
         if palette == self.palette {
             return false;
         }
         self.palette = palette;
         true
     }
-}
-
-/// The path of the current Omarchy theme's `colors.toml`.
-fn omarchy_colors() -> Option<PathBuf> {
-    Some(xdg_home("XDG_STATE_HOME", ".local/state")?.join("omarchy/current/theme/colors.toml"))
 }
 
 /// The directory `variable` names, or `fallback` under the home directory
@@ -158,8 +200,8 @@ pub(crate) fn xdg_home(variable: &str, fallback: &str) -> Option<PathBuf> {
 
 pub(crate) const DEFAULT_FONT: &str = "JetBrainsMono Nerd Font";
 
-/// The font, sizes and keys every una app shares, from `una/una.toml`
-/// in the user's config directory.
+/// The font, sizes, keys and colours every una app shares, from
+/// `una/una.toml` in the user's config directory.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub font: String,
@@ -175,6 +217,13 @@ pub struct Settings {
 
     /// A command's id and the chord the user gave it.
     pub keys: Vec<(String, Chord)>,
+
+    /// The colours file `theme` names, with `~/` taken as the home
+    /// directory and a relative path taken from the settings file's directory.
+    pub theme: Option<PathBuf>,
+
+    /// A `Palette` key and the colour the `[colors]` table gives it.
+    pub colors: Vec<(String, Rgba)>,
     path: Option<PathBuf>,
 
     /// The file's modification time when it was last read, or `None`
@@ -190,6 +239,8 @@ impl Default for Settings {
             large_size: 20.0,
             pane_modifier: Modifier::Ctrl,
             keys: Vec::new(),
+            theme: None,
+            colors: Vec::new(),
             path: None,
             modified: None,
         }
@@ -270,6 +321,14 @@ impl Settings {
                     Some(keys) => parse_keys(keys, "", path, &mut settings.keys),
                     None => wrong(key),
                 },
+                "theme" => match value.as_str().and_then(|theme| theme_path(theme, path)) {
+                    Some(theme) => settings.theme = Some(theme),
+                    None => wrong(key),
+                },
+                "colors" => match value.as_table() {
+                    Some(colors) => parse_colors(colors, path, &mut settings.colors),
+                    None => wrong(key),
+                },
                 _ => eprintln!("una: {}: {key} is not a setting", path.display()),
             }
         }
@@ -311,6 +370,36 @@ fn parse_keys(keys: &toml::Table, prefix: &str, path: &Path, parsed: &mut Vec<(S
             Some(chord) => parsed.push((id, chord)),
             None => eprintln!(
                 "una: {}: the chord for {id:?} is not a chord",
+                path.display()
+            ),
+        }
+    }
+}
+
+/// The path `theme` names, from the directory of the settings file at
+/// `settings`.
+fn theme_path(theme: &str, settings: &Path) -> Option<PathBuf> {
+    if theme.is_empty() {
+        return None;
+    }
+    if let Some(rest) = theme.strip_prefix("~/") {
+        return Some(PathBuf::from(std::env::var_os("HOME")?).join(rest));
+    }
+    Some(settings.parent().unwrap_or(Path::new("")).join(theme))
+}
+
+/// Adds each `Palette` key in `colors` with its colour to `parsed`,
+/// leaving out and reporting the keys and colours una cannot use.
+fn parse_colors(colors: &toml::Table, path: &Path, parsed: &mut Vec<(String, Rgba)>) {
+    for (name, value) in colors {
+        if !COLOR_KEYS.contains(&name.as_str()) {
+            eprintln!("una: {}: {name} is not a colour", path.display());
+            continue;
+        }
+        match value.as_str().and_then(parse_hex) {
+            Some(colour) => parsed.push((name.clone(), colour)),
+            None => eprintln!(
+                "una: {}: the colour for {name} is not a #RRGGBB colour",
                 path.display()
             ),
         }
@@ -380,20 +469,33 @@ mod tests {
         file.set_modified(time).unwrap();
     }
 
+    fn naming(theme: Option<PathBuf>, colors: &[(&str, u32)]) -> Settings {
+        Settings {
+            theme,
+            colors: (colors.iter())
+                .map(|&(name, rgb)| (name.to_string(), hex(rgb)))
+                .collect(),
+            ..Settings::default()
+        }
+    }
+
     #[test]
     fn a_theme_with_no_file_has_the_built_in_palette_and_never_changes() {
-        let mut theme = Theme::from_file(Some(scratch_file("missing.toml")));
+        let settings = naming(Some(scratch_file("missing.toml")), &[]);
+        let mut theme = Theme::load(&settings);
         assert_eq!(theme.palette, Palette::default());
-        assert!(!theme.refresh());
-        let mut theme = Theme::from_file(None);
-        assert!(!theme.refresh());
+        assert!(!theme.refresh(&settings));
+        let settings = Settings::default();
+        let mut theme = Theme::load(&settings);
+        assert_eq!(theme.palette, Palette::default());
+        assert!(!theme.refresh(&settings));
     }
 
     #[test]
     fn a_theme_reads_its_file_at_start() {
         let path = scratch_file("start.toml");
         write(&path, "red = \"#FF0000\"\n", 1_000);
-        let theme = Theme::from_file(Some(path));
+        let theme = Theme::load(&naming(Some(path), &[]));
         assert_eq!(theme.palette.red, [1.0, 0.0, 0.0, 1.0]);
     }
 
@@ -401,16 +503,53 @@ mod tests {
     fn refresh_reads_a_changed_file_and_reports_only_a_changed_palette() {
         let path = scratch_file("changed.toml");
         write(&path, "red = \"#FF0000\"\n", 1_000);
-        let mut theme = Theme::from_file(Some(path.clone()));
-        assert!(!theme.refresh());
+        let settings = naming(Some(path.clone()), &[]);
+        let mut theme = Theme::load(&settings);
+        assert!(!theme.refresh(&settings));
         write(&path, "red = \"#00FF00\"\n", 2_000);
-        assert!(theme.refresh());
+        assert!(theme.refresh(&settings));
         assert_eq!(theme.palette.red, [0.0, 1.0, 0.0, 1.0]);
         write(&path, "red = \"#00FF00\"\n# touched\n", 3_000);
-        assert!(!theme.refresh());
+        assert!(!theme.refresh(&settings));
         std::fs::remove_file(&path).unwrap();
-        assert!(theme.refresh());
+        assert!(theme.refresh(&settings));
         assert_eq!(theme.palette, Palette::default());
+    }
+
+    #[test]
+    fn refresh_follows_the_settings_to_another_file_and_back_to_none() {
+        let first = scratch_file("first.toml");
+        let second = scratch_file("second.toml");
+        write(&first, "red = \"#FF0000\"\n", 1_000);
+        write(&second, "red = \"#0000FF\"\n", 1_000);
+        let mut theme = Theme::load(&naming(Some(first), &[]));
+        assert!(theme.refresh(&naming(Some(second), &[])));
+        assert_eq!(theme.palette.red, [0.0, 0.0, 1.0, 1.0]);
+        assert!(theme.refresh(&Settings::default()));
+        assert_eq!(theme.palette, Palette::default());
+    }
+
+    #[test]
+    fn colors_from_the_settings_lie_over_the_file_and_the_shades_blended_from_them() {
+        let path = scratch_file("under.toml");
+        write(&path, "red = \"#FF0000\"\ngreen = \"#00FF00\"\n", 1_000);
+        let mut theme = Theme::load(&naming(Some(path.clone()), &[("red", 0x0000FF)]));
+        assert_eq!(theme.palette.red, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(theme.palette.green, [0.0, 1.0, 0.0, 1.0]);
+        let blended = mix(theme.palette.background, theme.palette.red, 0.15);
+        assert_eq!(theme.palette.dark_red, blended);
+        let settings = naming(Some(path), &[("red", 0x0000FF), ("dark_red", 0x123456)]);
+        assert!(theme.refresh(&settings));
+        assert_eq!(theme.palette.dark_red, hex(0x123456));
+        assert!(theme.refresh(&naming(None, &[("dark_red", 0x123456)])));
+        assert_eq!(theme.palette.red, Palette::default().red);
+        assert_eq!(theme.palette.dark_red, hex(0x123456));
+    }
+
+    #[test]
+    fn a_colours_file_sets_a_blended_shade_by_its_key() {
+        let palette = Palette::from_theme("border = \"#102030\"\n");
+        assert_eq!(palette.border, hex(0x102030));
     }
 
     fn parsed(text: &str) -> Settings {
@@ -464,6 +603,50 @@ mod tests {
             ("pane.zoom".to_string(), zoom),
         ];
         assert_eq!(settings.keys, ids);
+    }
+
+    #[test]
+    fn theme_takes_home_from_a_tilde_and_a_relative_path_from_the_settings_directory() {
+        let at = |theme: &str| theme_path(theme, Path::new("/config/una/una.toml"));
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(
+            at("~/themes/dark.toml"),
+            Some(home.join("themes/dark.toml"))
+        );
+        assert_eq!(
+            at("dark.toml"),
+            Some(PathBuf::from("/config/una/dark.toml"))
+        );
+        assert_eq!(
+            at("/themes/dark.toml"),
+            Some(PathBuf::from("/themes/dark.toml"))
+        );
+        assert_eq!(at(""), None);
+    }
+
+    #[test]
+    fn colors_keeps_each_palette_key_with_a_hex_colour_and_leaves_out_the_rest() {
+        let settings = parsed(
+            "theme = \"/themes/dark.toml\"\n\n[colors]\naccent = \"#FF8800\"\nborder = \"#102030\"\nred = \"red\"\nsparkle = \"#FFFFFF\"\n",
+        );
+        assert_eq!(settings.theme, Some(PathBuf::from("/themes/dark.toml")));
+        let colors = [
+            ("accent".to_string(), hex(0xFF8800)),
+            ("border".to_string(), hex(0x102030)),
+        ];
+        assert_eq!(settings.colors, colors);
+    }
+
+    #[test]
+    fn every_color_key_sets_the_palette_field_of_its_name() {
+        let colour = hex(0x123456);
+        let fields = format!("{:?}", Palette::default());
+        assert_eq!(fields.matches(": [").count(), COLOR_KEYS.len());
+        for key in COLOR_KEYS {
+            let palette = Palette::read("", &[(key.to_string(), colour)]);
+            let fields = format!("{palette:?}");
+            assert!(fields.contains(&format!(" {key}: {colour:?}")), "{key}");
+        }
     }
 
     #[test]
