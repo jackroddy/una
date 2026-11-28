@@ -264,6 +264,7 @@ fn padded(ui: &mut Ui, height: Length, children: impl FnOnce(&mut Ui)) {
 struct Widgets {
     locked: bool,
     name: String,
+    width: f64,
     selected: usize,
     opened: Option<usize>,
 }
@@ -281,6 +282,11 @@ impl Widgets {
                     ui.space(Length::Cells(1));
                     let names = SCHEMES.map(|(name, _)| name);
                     ui.dropdown(ui.id("scheme"), &names, scheme);
+                });
+                ui.row(|ui| {
+                    ui.label("Width");
+                    ui.space(Length::Cells(1));
+                    ui.number(ui.id("width"), &mut self.width, 0.0..=20.0, 0.25);
                 });
                 let opened = match self.opened {
                     Some(row) => format!("opened row {row}"),

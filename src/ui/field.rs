@@ -503,6 +503,18 @@ impl Ui {
         })
     }
 
+    /// Selects all of `text` in the field with this id, from the next build.
+    pub(super) fn select_all(&mut self, id: Id, text: &str) {
+        let state = FieldState {
+            selection: Selection {
+                anchor: 0,
+                caret: text.len(),
+            },
+            ..FieldState::default()
+        };
+        self.set_state(id, state);
+    }
+
     /// A leaf showing all of `text`, a `##` mark included.
     pub(super) fn verbatim(&mut self, spec: Spec, text: &str) {
         let index = self.push(&spec);

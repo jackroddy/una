@@ -18,6 +18,7 @@ mod command;
 mod draw;
 mod field;
 mod layout;
+mod number;
 mod overlay;
 mod pick;
 mod route;
