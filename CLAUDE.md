@@ -1,10 +1,11 @@
 # una
 
-una, uniform native apps, is a UI kit for Jack's graphical apps. It gives
-an app one window, panes and tabs laid out on a monospace grid, and
-widgets such as menus and dialogs. The app draws what goes inside each
-pane. decade, acre-gui, falx-gui, kata and a future foam-gui are the apps
-it is built for, and polish on una should reach all of them.
+una, uniform native apps, is a windowing and UI kit for Wayland, built for
+Jack's graphical apps. It gives an app one window and splits it into panes
+on a monospace grid, the way a tiling window manager splits a screen. A pane
+holds una's widgets or a Wayland subsurface that the app renders to
+directly. decade, acre-gui, falx-gui, kata and a future foam-gui are the
+apps it is built for, and polish on una should reach all of them.
 
 Design rationale that the code does not state lives in foam's memories,
 and pending work lives in foam's issues. `foam prime` prints both at
@@ -32,18 +33,18 @@ texture at that size, on whole pixels. Text is never scaled. Anything drawn
 scaled, such as a drag ghost, leaves its text out.
 
 **No key hints.** No panel, screen or widget in una or its apps shows which
-key to press. una-53a161 removes the ones there are.
+key to press.
 
-**Enter submits.** In every text box una offers, and in any text box an
-app builds on una, Enter submits what was typed. It sets `submitted` and
-never inserts a newline. In a box that holds many lines, such as
-`Ui::editor`, Shift+Enter inserts a newline, and no other key does. In a
-box of one line, such as `Ui::field`, Shift+Enter does nothing. Someone
-who takes the box for one of many lines and presses Shift+Enter for a
-newline must not submit it by mistake. Pasted text keeps its newlines in a box
-of many lines. This is about typing text only. Enter on a list, a menu,
-a dialog or a button still picks or runs it. A box that passes every key
-on, as a terminal does, hands Enter to its program unchanged.
+**Enter submits.** In every text box una offers, and in any text box an app
+builds on una, Enter submits what was typed. It sets `submitted` and never
+inserts a newline. In a box that holds many lines, such as `Ui::editor`,
+Shift+Enter inserts a newline, and no other key does. In a box of one line,
+such as `Ui::field`, Shift+Enter does nothing. Someone who takes the box for
+one of many lines and presses Shift+Enter for a newline must not submit it
+by mistake. Pasted text keeps its newlines in a box of many lines. This is
+about typing text only. Enter on a list, a menu, a dialog or a button still
+picks or runs it. A box that passes every key on, as a terminal does, hands
+Enter to its program unchanged.
 
 **No imposed file filters.** A file picker never opens filtered, and una
 gives an app no way to make it. Only what the user types filters it. An
@@ -65,9 +66,15 @@ or editing a comment. The default is no comment.
 full sentences describing the property, not `test_foo`.
 
 **Releases.** Jack says when a release is, never Claude. Until he does, the
-version in `Cargo.toml` stays where it is. The changelog accumulates
-entries under `## [Unreleased]` with `### Added` / `### Changed` /
-`### Removed` headings and no date. The version heading, the date, the
+version in `Cargo.toml` stays where it is. The changelog follows Keep a
+Changelog. It accumulates entries under `## [Unreleased]`, with no date,
+under the headings `### Added`, `### Changed`, `### Deprecated`,
+`### Removed`, `### Fixed` and `### Security`, in that order. A bug fix
+goes under `### Fixed`, never under `### Changed`. An entry that holds a
+design change and a fix is split in two. An entry describes a change
+against the last release. A change to something added since that release
+rewrites its entry under `### Added`, and gets no entry of its own. The
+version heading, the date, the
 `Cargo.toml` bump and the compare link at the foot of the changelog are
 part of the release commit. Release tags are annotated and named
 `v<version>`. Jack publishes.
