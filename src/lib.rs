@@ -13,6 +13,8 @@ mod surface;
 mod text;
 mod theme;
 mod ui;
+#[allow(dead_code)]
+mod vim;
 mod wayland;
 
 pub use app::{App, Error, Waker};

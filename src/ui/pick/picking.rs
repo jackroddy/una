@@ -236,7 +236,7 @@ impl Picking {
             let yes = (text.chars()).find_map(|c| reply(c.encode_utf8(&mut buffer)))?;
             return self.answer(yes);
         }
-        self.line.typed(text);
+        self.line.insert(text);
         self.complete = None;
         self.recall = None;
         None

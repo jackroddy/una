@@ -7,8 +7,8 @@ use crate::folder::Entry;
 use crate::grid::{Point, Rect, Size};
 use crate::input::Cursor;
 use crate::picker::{
-    AGE, Columns, ICON, Mode, NAME, PickFile, Picked, SIZE, SLOT, Slot, SlotKind, age_text,
-    ancestors, collapsed, contents, header, shown, size_text, slots,
+    AGE, Columns, ICON, NAME, PickFile, Picked, SIZE, SLOT, Slot, SlotKind, age_text, ancestors,
+    collapsed, contents, header, shown, size_text, slots,
 };
 use crate::scene::Face;
 use crate::text::{columns, fit};
@@ -345,20 +345,7 @@ impl Ui {
                 ..caret_rect
             });
         }
-        if picking.line.mode == Mode::Normal {
-            self.leaf(Spec {
-                width: Length::Px(cell.width),
-                height: Length::Px(cell.height),
-                float: Some(at),
-                look: Look {
-                    border: Some(colors.accent),
-                    ..Look::default()
-                },
-                ..Spec::default()
-            });
-        } else {
-            self.fill_rect(caret_rect, colors.accent, 0);
-        }
+        self.fill_rect(caret_rect, colors.accent, 0);
     }
 
     /// The path bar on the box's top row, and the rule under it.
@@ -1136,23 +1123,6 @@ mod tests {
         // Down past the newest goes back to what was typed
         assert!(live(&frames[8], "l"));
         assert!(live(&frames[9], "l"));
-    }
-
-    #[test]
-    fn escape_goes_to_normal_mode_where_vi_keys_edit_the_line() {
-        let dir = fixture("pick-vi");
-        let steps = vec![
-            typed("cd draftsx"),
-            press(Key::Escape),
-            typed("x"),
-            typed("0cwls"),
-            press(Key::Escape),
-            typed("u"),
-        ];
-        let (frames, _) = pick(&dir, PickMode::Open, None, steps);
-        assert!(frames[3].shows("cd drafts"));
-        assert!(frames[4].shows("ls drafts"));
-        assert!(frames[6].shows("cd drafts"));
     }
 
     #[test]
