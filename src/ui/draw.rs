@@ -1,4 +1,4 @@
-use super::{Align, Metrics, Node, Tree, children};
+use super::{Align, Metrics, Node, Tree};
 use crate::grid::Rect;
 use crate::scene::{Filter, Scene, Shape};
 use crate::text::{columns, fit};
@@ -6,19 +6,20 @@ use crate::theme::Rgba;
 
 const CLEAR: Rgba = [0.0; 4];
 
-/// The shapes of every layer, lowest first, each in build order.
-pub(super) fn draw(tree: &Tree, metrics: Metrics) -> Scene {
+/// The shapes of every layer, lowest first, each in build order. Each
+/// box's `Ui::draw` callback runs here and is spent.
+pub(super) fn draw(tree: &mut Tree, metrics: Metrics) -> Scene {
     let mut scene = Scene::new(metrics.cell);
     for &root in tree.roots.iter().flatten() {
-        draw_box(&tree.boxes, root, metrics, &mut scene);
+        draw_box(&mut tree.boxes, root, metrics, &mut scene);
     }
     scene
 }
 
-fn draw_box(boxes: &[Node], i: usize, metrics: Metrics, scene: &mut Scene) {
+fn draw_box(boxes: &mut [Node], i: usize, metrics: Metrics, scene: &mut Scene) {
     let node = &boxes[i];
-    let rect = node.rect;
-    if node.clip {
+    let (rect, clip) = (node.rect, node.clip);
+    if clip {
         scene.shapes.push(Shape::Clip { rect });
     }
     let look = node.look;
@@ -58,10 +59,17 @@ fn draw_box(boxes: &[Node], i: usize, metrics: Metrics, scene: &mut Scene) {
         });
     }
     draw_text(node, metrics, scene);
-    for child in children(boxes, i) {
-        draw_box(boxes, child, metrics, scene);
+    if let Some(draw) = boxes[i].draw.take() {
+        scene.shapes.push(Shape::Clip { rect });
+        draw(scene, rect);
+        scene.shapes.push(Shape::Unclip);
     }
-    if node.clip {
+    let mut child = boxes[i].first_child;
+    while let Some(next) = child {
+        draw_box(boxes, next, metrics, scene);
+        child = boxes[next].next_sibling;
+    }
+    if clip {
         scene.shapes.push(Shape::Unclip);
     }
 }

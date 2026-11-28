@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use glow::HasContext;
 
-use crate::grid::{Rect, Size};
+use crate::grid::{Point, Rect, Size};
 use crate::scene::{Face, Filter, ImageId, Scene, Shape};
 use crate::text::{Fonts, char_columns};
 use crate::theme::Rgba;
@@ -14,6 +14,7 @@ const LARGEST_ATLAS: u32 = 4096;
 const SHAPE: f32 = 0.0;
 const GLYPH: f32 = 1.0;
 const IMAGE: f32 = 2.0;
+const GRADIENT: f32 = 3.0;
 
 const VERTEX_SHADER: &str = r#"#version 300 es
 uniform vec2 viewport;
@@ -32,8 +33,8 @@ flat out vec2 v_half_size;
 flat out float v_radius;
 flat out float v_border_width;
 flat out float v_kind;
-flat out vec4 v_fill;
-flat out vec4 v_border;
+out vec4 v_fill;
+out vec4 v_border;
 
 void main() {
     vec2 clip = position / viewport * 2.0 - 1.0;
@@ -59,8 +60,8 @@ flat in vec2 v_half_size;
 flat in float v_radius;
 flat in float v_border_width;
 flat in float v_kind;
-flat in vec4 v_fill;
-flat in vec4 v_border;
+in vec4 v_fill;
+in vec4 v_border;
 out vec4 color;
 
 float distance_to_edge(vec2 point, vec2 half_size, float corner) {
@@ -76,8 +77,11 @@ void main() {
         color = mix(v_border, v_fill, inside) * outside;
     } else if (v_kind < 1.5) {
         color = v_fill * texelFetch(atlas, ivec2(v_uv), 0).r;
-    } else {
+    } else if (v_kind < 2.5) {
         color = texture(image, v_uv / vec2(textureSize(image, 0)));
+    } else {
+        float down = v_local.y / (2.0 * v_half_size.y) + 0.5;
+        color = mix(v_fill, v_border, down);
     }
 }
 "#;
@@ -99,6 +103,9 @@ struct Vertex {
     kind: f32,
 
     /// The fill, or a glyph's colour, premultiplied.
+    //
+    // fill and border are interpolated across a shape, not flat, for a
+    // gradient. every other shape gives its four corners the same ones
     fill: [f32; 4],
     border: [f32; 4],
 }
@@ -206,6 +213,79 @@ fn rounded(rect: Rect, radius: i32, fill: Rgba, border: Rgba, border_width: i32)
         fill: premultiplied(fill),
         border: premultiplied(border),
     })
+}
+
+/// A line's quad, turned to run from `from` to `to`, with `local` and
+/// `half_size` along and across it.
+fn line(from: Point, to: Point, width: i32, color: Rgba) -> [Vertex; 4] {
+    let start = [from.x as f32 + 0.5, from.y as f32 + 0.5];
+    let end = [to.x as f32 + 0.5, to.y as f32 + 0.5];
+    let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+    let length = (dx * dx + dy * dy).sqrt();
+    let along = if length > 0.0 {
+        [dx / length, dy / length]
+    } else {
+        [1.0, 0.0]
+    };
+    let across = [-along[1], along[0]];
+    let half = [(length + width as f32) / 2.0, width as f32 / 2.0];
+    let centre = [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0];
+    let color = premultiplied(color);
+    let corner = |a: f32, b: f32| {
+        let local = [a * half[0], b * half[1]];
+        Vertex {
+            position: [
+                centre[0] + along[0] * local[0] + across[0] * local[1],
+                centre[1] + along[1] * local[0] + across[1] * local[1],
+            ],
+            uv: [0.0; 2],
+            local,
+            half_size: half,
+            radius: 0.0,
+            border_width: 0.0,
+            kind: SHAPE,
+            fill: color,
+            border: color,
+        }
+    };
+    [
+        corner(-1.0, -1.0),
+        corner(1.0, -1.0),
+        corner(-1.0, 1.0),
+        corner(1.0, 1.0),
+    ]
+}
+
+fn gradient(rect: Rect, corner_colors: [Rgba; 4]) -> [Vertex; 4] {
+    let half = [rect.width as f32 / 2.0, rect.height as f32 / 2.0];
+    let mut vertices = corners(rect, |position, local| Vertex {
+        position,
+        uv: [0.0; 2],
+        local,
+        half_size: half,
+        radius: 0.0,
+        border_width: 0.0,
+        kind: GRADIENT,
+        fill: [0.0; 4],
+        border: [0.0; 4],
+    });
+
+    // each corner carries the colours of the top and bottom edges at its
+    // x, so fill and border vary only across, the same in both triangles,
+    // and the shader mixes them down: bilinear, with no seam on the
+    // diagonal
+    let [top_left, top_right, bottom_left, bottom_right] = corner_colors.map(premultiplied);
+    let edges = [
+        (top_left, bottom_left),
+        (top_right, bottom_right),
+        (top_left, bottom_left),
+        (top_right, bottom_right),
+    ];
+    for (vertex, (top, bottom)) in vertices.iter_mut().zip(edges) {
+        vertex.fill = top;
+        vertex.border = bottom;
+    }
+    vertices
 }
 
 fn textured(rect: Rect, source: Rect, kind: f32, color: Rgba) -> [Vertex; 4] {
@@ -437,6 +517,17 @@ fn build(scene: &Scene, size: Size, atlas: &mut Atlas, fonts: &mut Fonts) -> Res
                     Some((image, filter)),
                     true,
                 );
+            }
+            &Shape::Line {
+                from,
+                to,
+                width,
+                color,
+            } => {
+                batch.push(line(from, to, width, color), scissor, None, true);
+            }
+            &Shape::Gradient { rect, corners } => {
+                batch.push(gradient(rect, corners), scissor, None, true);
             }
             &Shape::Hole { rect } => {
                 let clear = [0.0; 4];
@@ -880,6 +971,77 @@ mod tests {
     }
 
     #[test]
+    fn a_line_along_a_column_covers_whole_pixels_from_its_first_to_its_last() {
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0).unwrap();
+        let shapes = vec![Shape::Line {
+            from: Point { x: 10, y: 20 },
+            to: Point { x: 10, y: 29 },
+            width: 1,
+            color: [1.0; 4],
+        }];
+        let (batch, _) = batch(shapes, &mut fonts);
+        let mut xs: Vec<f32> = positions(&batch).iter().map(|at| at[0]).collect();
+        let mut ys: Vec<f32> = positions(&batch).iter().map(|at| at[1]).collect();
+        xs.sort_by(f32::total_cmp);
+        ys.sort_by(f32::total_cmp);
+        assert_eq!((xs[0], xs[5]), (10.0, 11.0));
+        assert_eq!((ys[0], ys[5]), (20.0, 30.0));
+        assert_eq!(batch.vertices[0].half_size, [5.0, 0.5]);
+        assert_eq!(batch.vertices[0].kind, SHAPE);
+    }
+
+    #[test]
+    fn a_diagonal_line_is_turned_to_run_between_its_points() {
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0).unwrap();
+        let shapes = vec![Shape::Line {
+            from: Point { x: 0, y: 0 },
+            to: Point { x: 30, y: 40 },
+            width: 2,
+            color: [1.0; 4],
+        }];
+        let (batch, _) = batch(shapes, &mut fonts);
+        let vertex = batch.vertices[0];
+        assert_eq!(vertex.half_size, [26.0, 1.0]);
+        assert_eq!(vertex.local, [-26.0, -1.0]);
+
+        // 26 back along (0.6, 0.8) and 1 across (-0.8, 0.6) from the
+        // centre at (15.5, 20.5)
+        let expected = [15.5 - 26.0 * 0.6 + 0.8, 20.5 - 26.0 * 0.8 - 0.6];
+        assert!((vertex.position[0] - expected[0]).abs() < 1e-4);
+        assert!((vertex.position[1] - expected[1]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_gradient_gives_each_corner_the_top_and_bottom_colours_at_its_column() {
+        let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0).unwrap();
+        let [white, red, black, blue] = [
+            [1.0; 4],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+        ];
+        let shapes = vec![Shape::Gradient {
+            rect: rect(0, 0, 20, 10),
+            corners: [white, red, black, blue],
+        }];
+        let (batch, _) = batch(shapes, &mut fonts);
+        let corners: Vec<([f32; 2], [f32; 4], [f32; 4])> = (batch.vertices.iter())
+            .map(|vertex| (vertex.position, vertex.fill, vertex.border))
+            .collect();
+        assert_eq!(
+            corners[..5],
+            [
+                ([0.0, 0.0], white, black),
+                ([20.0, 0.0], red, blue),
+                ([0.0, 10.0], white, black),
+                ([20.0, 0.0], red, blue),
+                ([20.0, 10.0], red, blue),
+            ]
+        );
+        assert_eq!(batch.vertices[0].kind, GRADIENT);
+    }
+
+    #[test]
     fn an_image_is_drawn_from_its_source_texels_with_its_own_texture_and_filter() {
         let mut fonts = Fonts::load(crate::theme::DEFAULT_FONT, 14.0, 14.0).unwrap();
         let shapes = vec![Shape::Image {
@@ -1111,6 +1273,21 @@ mod tests {
                 source: rect(0, 0, 8, 8),
                 rect: rect(250, 140, 64, 64),
                 filter: Filter::Linear,
+            },
+            Shape::Gradient {
+                rect: rect(440, 140, 120, 80),
+                corners: [
+                    [1.0; 4],
+                    palette.red,
+                    [0.0, 0.0, 0.0, 1.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+            },
+            Shape::Line {
+                from: Point { x: 440, y: 240 },
+                to: Point { x: 560, y: 300 },
+                width: 3,
+                color: palette.accent,
             },
             Shape::Clip {
                 rect: rect(20, 220, 200, 40),

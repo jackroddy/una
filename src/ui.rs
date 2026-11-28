@@ -271,6 +271,9 @@ pub enum Layer {
     Tooltip,
 }
 
+/// What the app draws inside a box, from `Ui::draw`.
+type Draw = Box<dyn FnOnce(&mut Scene, Rect)>;
+
 /// One box of a built frame.
 struct Node {
     id: Id,
@@ -312,6 +315,8 @@ struct Node {
     /// The box takes every key while focused, Tab and command chords
     /// included, as a terminal does.
     terminal: bool,
+
+    draw: Option<Draw>,
 }
 
 impl Node {
@@ -343,6 +348,7 @@ impl Node {
             surface: None,
             image: None,
             terminal: false,
+            draw: None,
         }
     }
 }
@@ -636,7 +642,7 @@ impl Ui {
             self.requests.again = true;
         }
         self.place_surfaces();
-        draw::draw(&self.last, self.metrics)
+        draw::draw(&mut self.last, self.metrics)
     }
 
     /// Lays the build out and keeps it as the last build.
@@ -822,6 +828,15 @@ impl Ui {
     /// Where the box with this id was in the last frame.
     pub fn rect(&self, id: Id) -> Option<Rect> {
         self.last.find(id).map(|node| node.rect)
+    }
+
+    /// Runs `draw` when the box with this id is drawn, with the box's
+    /// rectangle in pixels. The shapes it pushes are clipped to the box.
+    /// Does nothing when no box built so far in this frame has the id.
+    pub fn draw(&mut self, id: Id, draw: impl FnOnce(&mut Scene, Rect) + 'static) {
+        if let Some(node) = self.boxes.iter_mut().rev().find(|node| node.id == id) {
+            node.draw = Some(Box::new(draw));
+        }
     }
 
     fn kept<T: Clone + 'static>(&self, id: Id) -> Option<T> {
@@ -1042,6 +1057,59 @@ mod tests {
             ui.frame(input, |ui| seen.push(ui.scale()));
         }
         assert_eq!(seen, [120, 150]);
+    }
+
+    #[test]
+    fn draw_runs_with_the_box_rectangle_and_its_shapes_are_clipped_to_the_box() {
+        let seen = std::rc::Rc::new(Cell::new(None));
+        let frame = frame(WINDOW, |ui| {
+            ui.leaf(text("before"));
+            let id = ui.id("bar");
+            ui.leaf(Spec {
+                id,
+                width: Length::Px(200),
+                height: Length::Px(30),
+                ..Spec::default()
+            });
+            let seen = seen.clone();
+            ui.draw(id, move |scene, rect| {
+                seen.set(Some(rect));
+                scene.shapes.push(Shape::Line {
+                    from: Point { x: 0, y: 0 },
+                    to: Point { x: 1000, y: 1000 },
+                    width: 1,
+                    color: [1.0; 4],
+                });
+            });
+        });
+        let bar = Rect {
+            x: 0,
+            y: 20,
+            width: 200,
+            height: 30,
+        };
+        assert_eq!(seen.get(), Some(bar));
+        let shapes = &frame.scene.shapes;
+        let clip = (shapes.iter())
+            .position(|shape| matches!(shape, Shape::Clip { rect } if *rect == bar))
+            .unwrap();
+        assert!(matches!(shapes[clip + 1], Shape::Line { .. }));
+        assert!(matches!(shapes[clip + 2], Shape::Unclip));
+    }
+
+    #[test]
+    fn draw_for_an_id_no_box_has_draws_nothing() {
+        let frame = frame(WINDOW, |ui| {
+            let id = ui.id("missing");
+            ui.draw(id, |scene, _| {
+                scene.shapes.push(Shape::Rect {
+                    rect: Rect::default(),
+                    color: [1.0; 4],
+                })
+            });
+        });
+        let empty = super::test::frame(WINDOW, |_| {});
+        assert_eq!(frame.scene.shapes.len(), empty.scene.shapes.len());
     }
 
     #[test]

@@ -41,6 +41,22 @@ pub enum Shape {
         filter: Filter,
     },
 
+    /// A stroke `width` pixels wide through the centres of the pixels
+    /// `from` and `to`, with square ends that cover both.
+    Line {
+        from: Point,
+        to: Point,
+        width: i32,
+        color: Rgba,
+    },
+
+    /// A rectangle shaded between the colours at its top left, top right,
+    /// bottom left and bottom right corners.
+    Gradient {
+        rect: Rect,
+        corners: [Rgba; 4],
+    },
+
     /// Clears to transparent, so a pane's surface shows through.
     Hole {
         rect: Rect,
