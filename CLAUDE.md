@@ -54,6 +54,14 @@ extension is only letters in a name.
 screenshots for the README or the docs. The screenshot already in the
 README stays as it is.
 
+## branches
+
+All working changes go on `dev`. Do not open a feature branch unless Jack
+asks for one.
+
+`main` carries releases and nothing else. It moves only when `dev` is
+merged into it to cut a release, and is left alone the rest of the time.
+
 ## conventions
 
 **Formatting.** Stock rustfmt, with no configuration. Do not add a
@@ -68,15 +76,15 @@ full sentences describing the property, not `test_foo`.
 **Releases.** Jack says when a release is, never Claude. Until he does, the
 version in `Cargo.toml` stays where it is. The changelog follows Keep a
 Changelog. It accumulates entries under `## [Unreleased]`, with no date,
-under the headings `### Added`, `### Changed`, `### Deprecated`,
-`### Removed`, `### Fixed` and `### Security`, in that order. A bug fix
-goes under `### Fixed`, never under `### Changed`. An entry that holds a
-design change and a fix is split in two. An entry describes a change
-against the last release. A change to something added since that release
-rewrites its entry under `### Added`, and gets no entry of its own. The
-version heading, the date, the
-`Cargo.toml` bump and the compare link at the foot of the changelog are
-part of the release commit. Release tags are annotated and named
+under the headings `### Added`, `### Changed`, `### Deprecated`, `###
+Removed`, `### Fixed` and `### Security`, in that order. A bug fix goes
+under `### Fixed`, never under `### Changed`. An entry that holds a design
+change and a fix is split in two. An entry describes a change against the
+last release. A change to something added since that release rewrites its
+entry under `### Added`, and gets no entry of its own. The version heading,
+the date, the `Cargo.toml` bump and the compare link at the foot of the
+changelog are part of the release commit. The release commit goes on `dev`,
+which is then merged into `main`. Release tags are annotated and named
 `v<version>`. Jack publishes.
 
 **Versions.** Under cargo's rule that 0.x's minor is the breaking axis, a
