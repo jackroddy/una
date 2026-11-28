@@ -26,3 +26,4 @@ xkbcommon = { version = "0.8.0", default-features = false }
 
 [dev-dependencies]
 cmr = "0.3.0"
+gbm = { version = "0.18", default-features = false }

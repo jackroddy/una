@@ -194,8 +194,13 @@ pixels and the pointer input on it, such as clicks, drags, wheel turns and
 touchpad pinches. `Surface::view`
 pans and zooms the buffer you last presented.
 
+A pane can show a buffer on the GPU instead. Hand a `Dmabuf` to
+`Surface::present_dmabuf`, in one of the formats `App::dmabuf_formats`
+lists.
+
 `examples/canvas.rs` draws a checkerboard of single pixels that you can pan
-and zoom. In `examples/gallery.rs`, a worker thread renders the Mandelbrot set. When
+and zoom. `examples/dmabuf.rs` draws the same checkerboard with OpenGL ES
+into a buffer that GBM allocates. In `examples/gallery.rs`, a worker thread renders the Mandelbrot set. When
 a buffer is ready, the thread calls `Waker::wake`, which runs a new frame
 on the window's loop.
 
