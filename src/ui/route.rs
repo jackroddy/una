@@ -107,6 +107,17 @@ impl Tree {
         Id::NONE
     }
 
+    /// Whether a press at `at` lands on a box on `Popup` or higher, or
+    /// under a modal layer that has boxes.
+    fn over_overlay(&self, at: (f64, f64)) -> bool {
+        self.modal()
+            || (self.boxes.iter()).any(|node| {
+                node.layer >= Layer::Popup
+                    && node.parent.is_some()
+                    && node.visible.contains(at.0, at.1)
+            })
+    }
+
     /// The boxes Tab moves through: those that take focus on the modal
     /// layer while it has boxes, else on the highest layer that has one.
     fn tab_order(&self) -> Vec<Id> {
@@ -208,6 +219,8 @@ impl Route {
                     if tree.find(target).is_some_and(|node| node.focus) {
                         self.focus = target;
                     }
+                } else if !tree.over_overlay(at) {
+                    self.focus = Id::NONE;
                 }
             }
             (Button::Left, false) => {
@@ -803,6 +816,87 @@ mod tests {
         assert!(frames[2].signal_of("dialog").focused);
         assert!(frames[3].signal_of("dialog").focused);
         assert!(!frames[3].signal_of("behind").focused);
+    }
+
+    /// Whether "field" and "other" have focus after each frame, for a
+    /// click on "field" and then a click at `at`.
+    fn focus_after_press(at: (f64, f64), build: impl FnMut(&mut Ui)) -> Vec<Vec<bool>> {
+        let steps = vec![
+            (0, vec![]),
+            (10, click((50.0, 10.0), 10)),
+            (20, click(at, 20)),
+        ];
+        let frames = frames(WINDOW, steps, build);
+        (frames.iter())
+            .map(|frame| {
+                ["field", "other"]
+                    .map(|text| frame.signal_of(text).focused)
+                    .to_vec()
+            })
+            .collect()
+    }
+
+    fn label<'a>(text: &'a str) -> Spec<'a> {
+        Spec {
+            text,
+            width: Length::Px(100),
+            height: Length::Px(20),
+            ..Spec::default()
+        }
+    }
+
+    #[test]
+    fn a_press_on_empty_space_clears_the_focus() {
+        let focus = focus_after_press((300.0, 250.0), |ui| {
+            ui.leaf(focusable(ui, "field"));
+            ui.leaf(focusable(ui, "other"));
+        });
+        assert_eq!(focus[1], [true, false]);
+        assert_eq!(focus[2], [false, false]);
+    }
+
+    #[test]
+    fn a_press_on_a_label_clears_the_focus() {
+        let focus = focus_after_press((50.0, 50.0), |ui| {
+            ui.leaf(focusable(ui, "field"));
+            ui.leaf(focusable(ui, "other"));
+            ui.leaf(label("label"));
+        });
+        assert_eq!(focus[2], [false, false]);
+    }
+
+    #[test]
+    fn a_press_on_a_clickable_box_that_takes_no_focus_keeps_the_focus() {
+        let focus = focus_after_press((50.0, 50.0), |ui| {
+            ui.leaf(focusable(ui, "field"));
+            ui.leaf(focusable(ui, "other"));
+            ui.leaf(button(ui, "button"));
+        });
+        assert_eq!(focus[2], [true, false]);
+    }
+
+    #[test]
+    fn a_press_on_a_box_that_takes_focus_moves_the_focus_to_it() {
+        let focus = focus_after_press((50.0, 30.0), |ui| {
+            ui.leaf(focusable(ui, "field"));
+            ui.leaf(focusable(ui, "other"));
+        });
+        assert_eq!(focus[2], [false, true]);
+    }
+
+    #[test]
+    fn a_press_on_a_popup_box_that_takes_no_click_keeps_the_focus() {
+        let focus = focus_after_press((300.0, 210.0), |ui| {
+            ui.leaf(focusable(ui, "field"));
+            ui.leaf(focusable(ui, "other"));
+            ui.layer(Layer::Popup, |ui| {
+                ui.leaf(Spec {
+                    float: Some(Point { x: 250, y: 200 }),
+                    ..label("panel")
+                });
+            });
+        });
+        assert_eq!(focus[2], [true, false]);
     }
 
     #[test]

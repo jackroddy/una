@@ -383,4 +383,20 @@ mod tests {
         });
         assert_eq!(value, 3.0);
     }
+
+    #[test]
+    fn a_press_on_empty_space_sets_a_number_being_typed() {
+        let (values, frames) = run(
+            5.0,
+            1.0,
+            vec![
+                vec![],
+                click((100.0, 10.0), 0),
+                vec![text("3")],
+                click((300.0, 250.0), 30),
+            ],
+        );
+        assert_eq!(values[3], 3.0);
+        assert!(!frames[3].signal_of("3").focused);
+    }
 }
