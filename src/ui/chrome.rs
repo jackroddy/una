@@ -75,25 +75,18 @@ pub struct PanesSignal {
     pub changed: bool,
 }
 
-/// A pane being moved, from the press until the release.
+/// The payload of a drag that moves a pane.
 #[derive(Clone, Copy)]
 struct PaneDrag {
+    /// The id of the `Ui::panes` box the pane is in.
+    panes: Id,
     pane: usize,
-
-    /// The box the press went down on, which holds the pointer until the release.
-    source: Id,
 
     /// Where the press was, in window pixels.
     origin: (f64, f64),
 
     /// Where the pane was grabbed, in pixels from its top left corner.
     grab: (f64, f64),
-
-    /// The pointer has gone far enough for the pane to be moved.
-    moved: bool,
-
-    /// The cell under the pointer since it last moved.
-    cell: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -103,7 +96,6 @@ struct PanesState {
 
     /// The window's size in the last build.
     window: Option<Size>,
-    drag: Option<PaneDrag>,
 }
 
 /// The ids of one pane's boxes.
@@ -188,11 +180,10 @@ impl Ui {
         self.pane_clicks(id, tree, &mut signal);
         self.pane_commands(tree, &mut signal);
         self.drag_boundaries(id, tree, origin);
-        state.drag = self.drag_pane(id, tree, state.drag, origin);
+        let dragged = self.drag_pane(id, tree, origin);
         signal.changed = tree.panes.iter().map(|pane| pane.rect).ne(before);
         self.set_state(id, state);
 
-        let dragged = state.drag.filter(|drag| drag.moved);
         let spec = Spec {
             id,
             width: Length::Fill(1),
@@ -208,15 +199,15 @@ impl Ui {
         self.group(spec, |ui| {
             for pane in tree.visible() {
                 let ids = PaneIds::new(id, pane.id);
-                let moving = dragged.is_some_and(|drag| drag.pane == pane.id);
+                let moving = dragged.is_some_and(|(drag, _)| drag.pane == pane.id);
                 ui.pane(tree, pane, &ids, bar, moving, &mut build);
             }
             ui.boundaries(id, tree);
-            if let Some(drag) = dragged {
-                ui.drop_targets(tree, drag);
+            if let Some((drag, Some(cell))) = dragged {
+                ui.drop_targets(tree, drag, cell);
             }
         });
-        if let Some(drag) = dragged {
+        if let Some((drag, _)) = dragged {
             self.ghost(tree, drag);
         }
         signal
@@ -369,57 +360,52 @@ impl Ui {
         }
     }
 
-    /// Starts, follows and drops a pane drag, and returns the drag that goes on.
+    /// Starts and drops a pane drag, and returns the drag going on with
+    /// the cell under the pointer once the pointer has left the press.
     fn drag_pane(
         &mut self,
         id: Id,
         tree: &mut PaneTree,
-        drag: Option<PaneDrag>,
         origin: Point,
-    ) -> Option<PaneDrag> {
+    ) -> Option<(PaneDrag, Option<(u32, u32)>)> {
         let cell = self.metrics.cell;
         let pointer = self.route.pointer();
-        let mut drag = drag;
-        for pane in tree.visible() {
-            let ids = PaneIds::new(id, pane.id);
-            // a press on the name is a drag only once the pointer
-            // moves, so a click on it moves nothing
-            for (source, moved) in [(ids.name, false), (ids.grab, true)] {
-                if let (true, Some(pointer)) = (self.signal(source).pressed, pointer) {
-                    let corner = px(pane.rect, cell).0;
-                    let grab = (
-                        pointer.0 - (origin.x + corner.x) as f64,
-                        pointer.1 - (origin.y + corner.y) as f64,
-                    );
-                    drag = Some(PaneDrag {
-                        pane: pane.id,
-                        source,
-                        origin: pointer,
-                        grab,
-                        moved,
-                        cell: None,
-                    });
+        if let Some(press) = self.route.press_at {
+            for pane in tree.visible() {
+                let ids = PaneIds::new(id, pane.id);
+                let corner = px(pane.rect, cell).0;
+                let drag = PaneDrag {
+                    panes: id,
+                    pane: pane.id,
+                    origin: press,
+                    grab: (
+                        press.0 - (origin.x + corner.x) as f64,
+                        press.1 - (origin.y + corner.y) as f64,
+                    ),
+                };
+
+                // a press on the name is a drag only once the pointer
+                // moves, so a click on it moves nothing
+                self.drag(self.signal(ids.name), drag);
+                if self.signal(ids.grab).pressed {
+                    self.start_drag(ids.grab, drag);
                 }
             }
         }
-        let mut drag = drag.filter(|drag| tree.pane(drag.pane).is_some())?;
-        if self.route.capture != drag.source {
-            if let (true, Some((column, row))) = (drag.moved, drag.cell)
-                && let Some(drop) = tree.drop_at(drag.pane, column, row)
-            {
+        let moved = |drag: &PaneDrag| pointer.filter(|&at| at != drag.origin);
+        if let Some(drag) = self.dropped::<PaneDrag>(self.signal(id))
+            && drag.panes == id
+            && tree.pane(drag.pane).is_some()
+            && let Some(at) = moved(&drag)
+        {
+            let (column, row) = cell_at(at, origin, cell);
+            if let Some(drop) = tree.drop_at(drag.pane, column, row) {
                 tree.apply_drop(drag.pane, drop);
             }
-            return None;
         }
-        if let (true, Some(pointer)) = (self.signal(drag.source).dragged != (0.0, 0.0), pointer) {
-            let threshold = f64::from(cell.height / 2);
-            let (x, y) = (pointer.0 - drag.origin.0, pointer.1 - drag.origin.1);
-            drag.moved |= x.abs() >= threshold || y.abs() >= threshold;
-            if drag.moved {
-                drag.cell = Some(cell_at(pointer, origin, cell));
-            }
-        }
-        Some(drag)
+        let drag = (self.dragging::<PaneDrag>().copied())
+            .filter(|drag| drag.panes == id && tree.pane(drag.pane).is_some())?;
+        Some((drag, moved(&drag).map(|at| cell_at(at, origin, cell))))
     }
 
     /// One pane's box: its outline, content, tab strip and bar. While the
@@ -743,10 +729,7 @@ impl Ui {
     /// The five drop zones of the pane under the pointer, unless it is the
     /// dragged one, and the strip along the edge of the area under the
     /// pointer, with the zone the pane would drop on filled.
-    fn drop_targets(&mut self, tree: &PaneTree, drag: PaneDrag) {
-        let Some((column, row)) = drag.cell else {
-            return;
-        };
+    fn drop_targets(&mut self, tree: &PaneTree, drag: PaneDrag, (column, row): (u32, u32)) {
         let active = tree.drop_at(drag.pane, column, row);
         let accent = self.palette.accent;
         let [red, green, blue, _] = accent;
