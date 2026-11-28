@@ -299,8 +299,8 @@ pub struct Requests {
     /// An offer to put on the clipboard.
     pub offer_clipboard: Option<SelectionOffer>,
 
-    /// MIME types to read from the clipboard's offer, each with the write
-    /// end of the pipe it goes to.
+    /// MIME types to read from the clipboard's offer, each with the file
+    /// descriptor its data is written to.
     pub receive_clipboard: Vec<(String, OwnedFd)>,
 
     /// The text of `offer_primary`, when it came from `Ui::set_primary`.
@@ -310,7 +310,7 @@ pub struct Requests {
     pub offer_primary: Option<SelectionOffer>,
 
     /// MIME types to read from the primary selection's offer, each with
-    /// the write end of the pipe it goes to.
+    /// the file descriptor its data is written to.
     pub receive_primary: Vec<(String, OwnedFd)>,
 
     /// An input method is wanted, with the caret at this rectangle.
@@ -359,16 +359,6 @@ fn text_source(text: &str) -> impl FnMut(&str, OwnedFd) + 'static {
             }
         });
     }
-}
-
-/// The read and write ends of a pipe for `mime`, or `None` when `types`
-/// lacks it or the pipe cannot be made.
-fn receive_pipe(types: &[String], mime: &str) -> Option<(OwnedFd, OwnedFd)> {
-    if !types.iter().any(|offered| offered == mime) {
-        return None;
-    }
-    let (reader, writer) = std::io::pipe().ok()?;
-    Some((reader.into(), writer.into()))
 }
 
 /// A set of boxes drawn above the ones below it, and hit before them.
@@ -1232,11 +1222,19 @@ impl Ui {
     /// The read end of a pipe the clipboard's data in `mime` arrives on,
     /// or `None` when the clipboard has no `mime`.
     pub fn receive_clipboard(&mut self, mime: &str) -> Option<OwnedFd> {
-        let (reader, writer) = receive_pipe(&self.clipboard_types, mime)?;
-        self.requests
-            .receive_clipboard
-            .push((mime.to_string(), writer));
-        Some(reader)
+        let (reader, writer) = std::io::pipe().ok()?;
+        self.receive_clipboard_into(mime, writer.into())
+            .then(|| reader.into())
+    }
+
+    /// Has the clipboard's data in `mime` written to `fd`, or closes `fd`
+    /// and returns false when the clipboard has no `mime`.
+    pub fn receive_clipboard_into(&mut self, mime: &str, fd: OwnedFd) -> bool {
+        if !self.clipboard_types.iter().any(|offered| offered == mime) {
+            return false;
+        }
+        self.requests.receive_clipboard.push((mime.to_string(), fd));
+        true
     }
 
     /// Puts an offer of `types` on the clipboard, until another offer
@@ -1278,11 +1276,18 @@ impl Ui {
     /// The read end of a pipe the primary selection's data in `mime`
     /// arrives on, or `None` when the primary selection has no `mime`.
     pub fn receive_primary(&mut self, mime: &str) -> Option<OwnedFd> {
-        let (reader, writer) = receive_pipe(&self.primary_types, mime)?;
-        self.requests
-            .receive_primary
-            .push((mime.to_string(), writer));
-        Some(reader)
+        let (reader, writer) = std::io::pipe().ok()?;
+        self.receive_primary_into(mime, writer.into())
+            .then(|| reader.into())
+    }
+
+    /// `receive_clipboard_into`, for the primary selection.
+    pub fn receive_primary_into(&mut self, mime: &str, fd: OwnedFd) -> bool {
+        if !self.primary_types.iter().any(|offered| offered == mime) {
+            return false;
+        }
+        self.requests.receive_primary.push((mime.to_string(), fd));
+        true
     }
 
     /// `offer_clipboard`, for the primary selection.
@@ -1380,6 +1385,29 @@ mod tests {
         assert_eq!(mime, "image/png");
         std::fs::File::from(writer).write_all(b"png").unwrap();
         assert_eq!(read_all(reader), "png");
+    }
+
+    #[test]
+    fn a_receive_into_passes_the_apps_fd_on_only_for_a_type_the_selection_has() {
+        let mut ui = Ui::new();
+        ui.clipboard_types = vec!["image/png".to_string()];
+        ui.primary_types = vec!["text/plain".to_string()];
+        let (_, writer) = std::io::pipe().unwrap();
+        assert!(!ui.receive_clipboard_into("text/plain", writer.into()));
+        let (reader, writer) = std::io::pipe().unwrap();
+        assert!(ui.receive_clipboard_into("image/png", writer.into()));
+        let (primary_reader, primary_writer) = std::io::pipe().unwrap();
+        assert!(ui.receive_primary_into("text/plain", primary_writer.into()));
+        let mut requests = ui.take_requests();
+        let (mime, fd) = requests.receive_clipboard.pop().unwrap();
+        assert_eq!(mime, "image/png");
+        assert!(requests.receive_clipboard.is_empty());
+        std::fs::File::from(fd).write_all(b"png").unwrap();
+        assert_eq!(read_all(reader.into()), "png");
+        let (mime, fd) = requests.receive_primary.pop().unwrap();
+        assert_eq!(mime, "text/plain");
+        std::fs::File::from(fd).write_all(b"text").unwrap();
+        assert_eq!(read_all(primary_reader.into()), "text");
     }
 
     #[test]
