@@ -213,6 +213,7 @@ pub(super) fn press(
     let range = selection.range();
     let collapse = !mods.shift && !selection.is_empty();
     let to = match (key.key, mods.ctrl) {
+        (Key::Enter, _) if mods.shift => return,
         (Key::Enter, _) => {
             keyed.submitted = true;
             return;
@@ -743,6 +744,8 @@ mod tests {
     #[test]
     fn enter_submits_escape_cancels_and_alt_keys_do_nothing() {
         assert!(edit("a", 1, &[(Key::Enter, PLAIN)]).2.submitted);
+        let (text, _, keyed) = edit("a", 1, &[(Key::Enter, SHIFT)]);
+        assert!(text == "a" && !keyed.submitted && !keyed.changed);
         assert!(edit("a", 1, &[(Key::Escape, PLAIN)]).2.cancelled);
         let alt = Mods { alt: true, ..PLAIN };
         assert_eq!(edit("ab", 1, &[(Key::Backspace, alt)]).0, "ab");

@@ -1003,6 +1003,16 @@ mod tests {
     }
 
     #[test]
+    fn shift_enter_chooses_nothing() {
+        let dir = fixture("pick-shift-enter");
+        let mut shift_enter = test::key(Key::Enter);
+        shift_enter.mods.shift = true;
+        let steps = vec![typed("a.pdf"), vec![Event::Key(shift_enter)]];
+        let (_, answers) = pick(&dir, PickMode::Open, None, steps);
+        assert!(answers.is_empty());
+    }
+
+    #[test]
     fn in_open_many_a_glob_chooses_every_matching_file() {
         let dir = fixture("pick-many");
         let steps = vec![typed("*.pdf"), press(Key::Enter)];

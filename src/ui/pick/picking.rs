@@ -247,6 +247,9 @@ impl Picking {
         if ctrl && key.key == Key::Char('c') {
             return Some(Picked::Cancelled);
         }
+        if key.key == Key::Enter && key.mods.shift {
+            return None;
+        }
         if self.confirm.is_some() {
             return match key.key {
                 Key::Enter => self.answer(false),

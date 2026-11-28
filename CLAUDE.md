@@ -36,10 +36,11 @@ key to press. una-53a161 removes the ones there are.
 
 **Enter submits.** In every text box una offers, and in any text box an
 app builds on una, Enter submits what was typed. It sets `submitted` and
-never inserts a newline. Ctrl+Enter does the same as Enter. In a box that
-holds many lines, such as `Ui::editor`, Shift+Enter inserts a newline,
-and no other key does. In a box of one line, such as `Ui::field`,
-Shift+Enter submits like Enter. Pasted text keeps its newlines in a box
+never inserts a newline. In a box that holds many lines, such as
+`Ui::editor`, Shift+Enter inserts a newline, and no other key does. In a
+box of one line, such as `Ui::field`, Shift+Enter does nothing. Someone
+who takes the box for one of many lines and presses Shift+Enter for a
+newline must not submit it by mistake. Pasted text keeps its newlines in a box
 of many lines. This is about typing text only. Enter on a list, a menu,
 a dialog or a button still picks or runs it. A box that passes every key
 on, as a terminal does, hands Enter to its program unchanged.
