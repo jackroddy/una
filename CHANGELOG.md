@@ -24,6 +24,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - An empty chord in `[keys]` unbinds a command, so `zoom = ""` under `[keys.pane]` leaves `pane.zoom` with no chord.
 - `Cursor::from_name`, which returns the `Cursor` that the cursor-shape protocol names with a text such as "zoom-in", or `None` for a name the protocol lacks.
 - `Surface::set_cursor`, which sets the pointer's shape while the pointer is over the pane. `None` hides the pointer there. The shape holds until the app sets another. A pane whose app sets none shows `Cursor::Default`. `examples/cursors.rs` steps through every shape over a pane and hides the pointer there.
+- `Ui::clipboard_types`, `Ui::receive_clipboard` and `Ui::offer_clipboard`, which read and offer the clipboard in any MIME type through pipes. `Ui::clipboard_types` lists the types of the clipboard's offer, such as `image/png`. `Ui::receive_clipboard` returns the read end of a pipe that the data in one type arrives on, or `None` when the clipboard lacks that type. The app reads the pipe, on another thread if it likes. `Ui::offer_clipboard` puts an offer of a list of types on the clipboard as a `SelectionOffer`. When another app asks for one of the types, una calls the app's source with the type and the write end of a pipe. `Ui::primary_types`, `Ui::receive_primary` and `Ui::offer_primary` do the same for the primary selection. `Ui::set_clipboard` and `Ui::set_primary` make their offers through these calls. `examples/clipboard.rs` lists the clipboard's types, reads any of them and copies a PNG.
 
 ### Changed
 
@@ -31,6 +32,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Ui::list` and `Ui::tree` take their height as a `Length` in place of a count of rows. `Length::Cells(n)` is n rows, `Length::Text` is one row and `Length::Children` is every row. A list of `Length::Fill` height fills the height its parent gives it, and builds only the rows in view.
 - `Cursor` has a variant for each of the 34 shapes the cursor-shape protocol names, such as `Crosshair`, `Wait` and `ZoomIn`. When the compositor does not offer `wp_cursor_shape_v1`, una looks each one up in the cursor theme by its name.
 - `Requests::cursor` is an `Option<Option<Cursor>>`, and `Some(None)` hides the pointer.
+- `FrameInput` has `clipboard_types` and `primary_types`. `Requests` has `offer_clipboard`, `receive_clipboard`, `offer_primary` and `receive_primary`, and no longer derives `Clone` or `PartialEq`. `Requests::clipboard` and `Requests::primary` hold the text of the offer that `Ui::set_clipboard` or `Ui::set_primary` made, and una reads them only along with that offer.
 
 ### Removed
 
@@ -39,6 +41,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 ### Fixed
 
 - A box sized by its children, such as `Ui::column`, fills its parent as `Fill(1)` would while one of its children fills. Before, a `Fill` box inside a column shrank to its own children, so a list of `Fill` height in a column showed no rows. A floating box, such as the content of `Ui::scroll`, stays sized by its children.
+- `Ui::clipboard` and `Ui::primary` return `None` once the selection holds no text, as after another app copies only an image. Before, they returned the last text una had read.
 
 ## [0.2.0] - 2026-11-28
 

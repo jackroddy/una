@@ -1,4 +1,4 @@
-use super::{FrameInput, Metrics, Requests, Signal, Ui};
+use super::{FrameInput, Metrics, Requests, Signal, TEXT_TYPES, Ui};
 use crate::grid::{Rect, Size};
 use crate::input::{Button, Chord, Event, Key, KeyEvent, Mods};
 use crate::scene::Scene;
@@ -83,8 +83,8 @@ pub fn frames(
 }
 
 /// `frames`, with the clipboard and the primary selection holding
-/// `selections` at first. Text a frame puts on either is there in the
-/// next frame, as the window keeps it.
+/// `selections` at first. An offer a frame puts on either is there in
+/// the next frame, as the window keeps it.
 pub fn frames_with_selections(
     window: Size,
     selections: [Option<&str>; 2],
@@ -106,6 +106,11 @@ pub fn frames_sized(
     let mut ui = Ui::new();
     let mut frames = Vec::new();
     let [mut clipboard, mut primary] = selections.map(|text| text.map(str::to_string));
+    let types = |text: &Option<String>| match text {
+        Some(_) => TEXT_TYPES.map(str::to_string).to_vec(),
+        None => Vec::new(),
+    };
+    let [mut clipboard_types, mut primary_types] = [types(&clipboard), types(&primary)];
     for (window, now_ms, events) in steps {
         let input = FrameInput {
             window,
@@ -114,7 +119,9 @@ pub fn frames_sized(
             now_ms,
             events,
             clipboard: clipboard.clone(),
+            clipboard_types: clipboard_types.clone(),
             primary: primary.clone(),
+            primary_types: primary_types.clone(),
         };
         let mut signals = None;
         let scene = ui.frame(input, |ui| {
@@ -132,11 +139,13 @@ pub fn frames_sized(
             .map(|node| (node.text.clone(), node.rect))
             .collect();
         let requests = ui.take_requests();
-        if let Some(text) = &requests.clipboard {
-            clipboard = Some(text.clone());
+        if let Some(offer) = &requests.offer_clipboard {
+            clipboard = requests.clipboard.clone();
+            clipboard_types = offer.types.clone();
         }
-        if let Some(text) = &requests.primary {
-            primary = Some(text.clone());
+        if let Some(offer) = &requests.offer_primary {
+            primary = requests.primary.clone();
+            primary_types = offer.types.clone();
         }
         frames.push(Frame {
             scene,

@@ -338,7 +338,9 @@ mod tests {
                 now_ms,
                 events: Vec::new(),
                 clipboard: None,
+                clipboard_types: Vec::new(),
                 primary: None,
+                primary_types: Vec::new(),
             };
             let scene = ui.frame(input, |ui| {
                 let signal = pane(ui, &mut surface);
@@ -397,7 +399,9 @@ mod tests {
                 now_ms: now_ms as u64,
                 events,
                 clipboard: None,
+                clipboard_types: Vec::new(),
                 primary: None,
+                primary_types: Vec::new(),
             };
             ui.frame(input, |ui| {
                 ui.leaf(Spec {
@@ -546,7 +550,9 @@ mod tests {
             now_ms: 0,
             events: Vec::new(),
             clipboard: None,
+            clipboard_types: Vec::new(),
             primary: None,
+            primary_types: Vec::new(),
         };
         let red = [1.0, 0.0, 0.0, 1.0];
         let blank = || {

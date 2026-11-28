@@ -32,5 +32,6 @@ pub use theme::{Palette, Rgba, SHADOW, Settings, SettingsError, SettingsLayer, T
 pub use ui::{
     Align, Answer, Choice, Column, FieldSignal, Flow, FrameInput, Id, Layer, Length, Line,
     ListSignal, Look, MenuEntry, MenuSignal, Metrics, PanePart, PanesSignal, Pinch, Requests,
-    RowsSignal, Run, Signal, Span, Spec, Style, TabsSignal, TreeRow, TreeSignal, Ui,
+    RowsSignal, Run, SelectionOffer, Signal, Span, Spec, Style, TabsSignal, TreeRow, TreeSignal,
+    Ui,
 };

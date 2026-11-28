@@ -1,3 +1,5 @@
+use std::os::fd::OwnedFd;
+
 use calloop::{EventLoop, LoopHandle};
 use khronos_egl as egl;
 use smithay_client_toolkit::compositor::{
@@ -47,6 +49,7 @@ mod text_input;
 
 use pinch::Pinches;
 use selection::Selections;
+pub(crate) use selection::{CLIPBOARD, PRIMARY};
 use shortcuts::Shortcuts;
 use surfaces::Surfaces;
 use text_input::TextInput;
@@ -54,6 +57,7 @@ use text_input::TextInput;
 use crate::app::Error;
 use crate::grid::Rect;
 use crate::input::{Button, Cursor, Event, Key, KeyEvent, Mods};
+use crate::ui::SelectionOffer;
 
 /// The logical size a window has until the compositor gives it one.
 const FIRST_SIZE: (u32, u32) = (800, 500);
@@ -267,22 +271,31 @@ impl Window {
         std::mem::take(&mut self.events)
     }
 
-    /// The clipboard's text, as una last read or set it.
-    pub(crate) fn clipboard(&self) -> Option<String> {
-        self.selections.clipboard()
+    /// The text of selection `which`, as una last read or set it.
+    pub(crate) fn selection_text(&self, which: usize) -> Option<String> {
+        self.selections.text(which)
     }
 
-    /// The primary selection's text, as una last read or set it.
-    pub(crate) fn primary(&self) -> Option<String> {
-        self.selections.primary()
+    /// The MIME types of the offer on selection `which`.
+    pub(crate) fn selection_types(&self, which: usize) -> Vec<String> {
+        self.selections.types(which)
     }
 
-    pub(crate) fn set_clipboard(&mut self, text: String) {
-        self.selections.set_clipboard(&self.queue, text);
+    /// Puts `offer` on selection `which`, with `text` as the text una
+    /// keeps for it.
+    pub(crate) fn offer_selection(
+        &mut self,
+        which: usize,
+        offer: SelectionOffer,
+        text: Option<String>,
+    ) {
+        self.selections.offer(&self.queue, which, offer, text);
     }
 
-    pub(crate) fn set_primary(&mut self, text: String) {
-        self.selections.set_primary(&self.queue, text);
+    /// Has the offer on selection `which` write its data in `mime` to
+    /// `pipe`.
+    pub(crate) fn receive_selection(&mut self, which: usize, mime: String, pipe: OwnedFd) {
+        self.selections.receive(which, mime, pipe);
     }
 
     pub(crate) fn set_cursor(&mut self, cursor: Option<Cursor>) {

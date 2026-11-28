@@ -1,11 +1,14 @@
 use std::ffi::OsString;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use calloop::PostAction;
 use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
-use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
+use smithay_client_toolkit::data_device_manager::data_offer::{
+    DataOfferHandler, DragOffer, receive_to_fd,
+};
 use smithay_client_toolkit::data_device_manager::data_source::{
     CopyPasteSource, DataSourceHandler,
 };
@@ -30,15 +33,13 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
 
 use super::{Window, physical_at};
 use crate::input::Event;
-
-/// The text types una offers, and reads in this order of preference.
-const TEXT_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+use crate::ui::{SelectionOffer, TEXT_TYPES};
 
 /// The type of a list of files another app drags.
 const URI_LIST: &str = "text/uri-list";
 
-const CLIPBOARD: usize = 0;
-const PRIMARY: usize = 1;
+pub(crate) const CLIPBOARD: usize = 0;
+pub(crate) const PRIMARY: usize = 1;
 
 /// The clipboard and the primary selection of the seat.
 pub(super) struct Selections {
@@ -51,6 +52,13 @@ pub(super) struct Selections {
 
     /// The text una last read or set, clipboard first.
     texts: [Option<String>; 2],
+
+    /// The MIME types of the offer on each selection, clipboard first,
+    /// without `own_mime`.
+    types: [Vec<String>; 2],
+
+    /// The app's offer on each selection, clipboard first.
+    offers: [Option<SelectionOffer>; 2],
 
     /// The reads begun and texts set, clipboard first, so that a read
     /// which ends after a newer read or set began is dropped.
@@ -97,6 +105,8 @@ impl Selections {
             clipboard_source: None,
             primary_source: None,
             texts: [None, None],
+            types: [Vec::new(), Vec::new()],
+            offers: [None, None],
             reads: [0; 2],
             serial: None,
             own_mime: format!("application/x-una-{}", std::process::id()),
@@ -115,41 +125,101 @@ impl Selections {
         }
     }
 
-    pub fn clipboard(&self) -> Option<String> {
-        self.texts[CLIPBOARD].clone()
+    /// The text of selection `which`, as una last read or set it.
+    pub fn text(&self, which: usize) -> Option<String> {
+        self.texts[which].clone()
     }
 
-    pub fn primary(&self) -> Option<String> {
-        self.texts[PRIMARY].clone()
+    pub fn types(&self, which: usize) -> Vec<String> {
+        self.types[which].clone()
     }
 
-    fn mimes(&self) -> impl Iterator<Item = &str> {
-        TEXT_MIMES.into_iter().chain([self.own_mime.as_str()])
+    /// Puts `offer` on selection `which`, with `text` as the text una
+    /// keeps for it.
+    pub fn offer(
+        &mut self,
+        queue: &QueueHandle<Window>,
+        which: usize,
+        offer: SelectionOffer,
+        text: Option<String>,
+    ) {
+        self.texts[which] = text;
+        self.reads[which] += 1;
+        self.types[which] = offer.types.clone();
+        let mimes = (self.types[which].iter().map(String::as_str)).chain([self.own_mime.as_str()]);
+        match which {
+            CLIPBOARD => {
+                if let (Some(data), Some(device), Some(serial)) =
+                    (&self.data, &self.data_device, self.serial)
+                {
+                    let source = data.create_copy_paste_source(queue, mimes);
+                    source.set_selection(device, serial);
+                    self.clipboard_source = Some(source);
+                }
+            }
+            _ => {
+                if let (Some(primary), Some(device), Some(serial)) =
+                    (&self.primary, &self.primary_device, self.serial)
+                {
+                    let source = primary.create_selection_source(queue, mimes);
+                    source.set_selection(device, serial);
+                    self.primary_source = Some(source);
+                }
+            }
+        }
+        self.offers[which] = Some(offer);
     }
 
-    pub fn set_clipboard(&mut self, queue: &QueueHandle<Window>, text: String) {
-        self.texts[CLIPBOARD] = Some(text);
-        self.reads[CLIPBOARD] += 1;
-        let (Some(data), Some(device), Some(serial)) = (&self.data, &self.data_device, self.serial)
-        else {
+    /// Has the offer on selection `which` write its data in `mime` to
+    /// `pipe`, which is closed when the offer has no `mime`.
+    pub fn receive(&self, which: usize, mime: String, pipe: OwnedFd) {
+        if !self.types[which].contains(&mime) {
+            return;
+        }
+        match which {
+            CLIPBOARD => {
+                let offer =
+                    (self.data_device.as_ref()).and_then(|ours| ours.data().selection_offer());
+                if let Some(offer) = offer {
+                    receive_to_fd(offer.inner(), mime, pipe);
+                }
+            }
+            _ => {
+                let offer =
+                    (self.primary_device.as_ref()).and_then(|ours| ours.data().selection_offer());
+                if let Some(offer) = offer {
+                    offer.receive_to_fd(mime, pipe);
+                }
+            }
+        }
+    }
+
+    /// Hands `pipe` to the source of the app's offer on selection `which`,
+    /// when it offers `mime`.
+    fn send(&mut self, which: usize, mime: &str, pipe: WritePipe) {
+        let Some(offer) = self.offers[which].as_mut() else {
             return;
         };
-        let source = data.create_copy_paste_source(queue, self.mimes());
-        source.set_selection(device, serial);
-        self.clipboard_source = Some(source);
+        if offer.types.iter().any(|offered| offered == mime) {
+            (offer.source)(mime, pipe.into());
+        }
     }
 
-    pub fn set_primary(&mut self, queue: &QueueHandle<Window>, text: String) {
-        self.texts[PRIMARY] = Some(text);
-        self.reads[PRIMARY] += 1;
-        let (Some(primary), Some(device), Some(serial)) =
-            (&self.primary, &self.primary_device, self.serial)
-        else {
-            return;
-        };
-        let source = primary.create_selection_source(queue, self.mimes());
-        source.set_selection(device, serial);
-        self.primary_source = Some(source);
+    /// Keeps the types of `mimes`, the offer now on selection `which`, and
+    /// returns the text type to read from it. That is `None` when it has
+    /// no text or is una's own, which offers `own_mime`.
+    fn offered(&mut self, which: usize, mimes: &[String]) -> Option<&'static str> {
+        let own = mimes.contains(&self.own_mime);
+        self.types[which] = (mimes.iter())
+            .filter(|mime| **mime != self.own_mime)
+            .cloned()
+            .collect();
+        let mime = pick(mimes, &self.own_mime);
+        if mime.is_none() && !own {
+            self.texts[which] = None;
+            self.reads[which] += 1;
+        }
+        mime
     }
 }
 
@@ -159,7 +229,7 @@ fn pick(mimes: &[String], own_mime: &str) -> Option<&'static str> {
     if mimes.iter().any(|mime| mime == own_mime) {
         return None;
     }
-    (TEXT_MIMES.into_iter()).find(|&mime| mimes.iter().any(|offered| offered == mime))
+    (TEXT_TYPES.into_iter()).find(|&mime| mimes.iter().any(|offered| offered == mime))
 }
 
 /// The local paths of the `file:` URIs in a `text/uri-list`, as RFC 2483
@@ -277,34 +347,6 @@ impl Window {
         drag.offer.finish();
         drag.offer.destroy();
     }
-
-    /// Writes selection `which`'s text to the app that asked for it, as
-    /// fast as it reads.
-    fn write_selection(&mut self, which: usize, mime: &str, pipe: WritePipe) {
-        let Some(text) = self.selections.texts[which].clone() else {
-            return;
-        };
-        if !self.selections.mimes().any(|offered| offered == mime)
-            || rustix::io::ioctl_fionbio(&pipe, true).is_err()
-        {
-            return;
-        }
-        let bytes = text.into_bytes();
-        let mut written = 0;
-        let _ = self.loop_handle.insert_source(pipe, move |(), file, _| {
-            while written < bytes.len() {
-                match (&**file).write(&bytes[written..]) {
-                    Ok(n) => written += n,
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                        return PostAction::Continue;
-                    }
-                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-            }
-            PostAction::Remove
-        });
-    }
 }
 
 impl DataDeviceHandler for Window {
@@ -370,19 +412,21 @@ impl DataDeviceHandler for Window {
     }
 
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
-        let Some(offer) = (self.selections.data_device.as_ref())
-            .filter(|ours| ours.inner() == device)
-            .and_then(|ours| ours.data().selection_offer())
+        let Some(ours) =
+            (self.selections.data_device.as_ref()).filter(|ours| ours.inner() == device)
         else {
             return;
         };
-        let own_mime = &self.selections.own_mime;
-        let Some(mime) = offer.with_mime_types(|mimes| pick(mimes, own_mime)) else {
-            return;
-        };
-        if let Ok(pipe) = offer.receive(mime.to_string()) {
+        let offer = ours.data().selection_offer();
+        let mimes = (offer.as_ref())
+            .map_or_else(Vec::new, |offer| offer.with_mime_types(<[String]>::to_vec));
+        let mime = self.selections.offered(CLIPBOARD, &mimes);
+        if let (Some(mime), Some(offer)) = (mime, offer)
+            && let Ok(pipe) = offer.receive(mime.to_string())
+        {
             self.read_selection(CLIPBOARD, pipe);
         }
+        self.request_frame();
     }
 
     fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
@@ -434,13 +478,14 @@ impl DataSourceHandler for Window {
         mime: String,
         pipe: WritePipe,
     ) {
-        self.write_selection(CLIPBOARD, &mime, pipe);
+        self.selections.send(CLIPBOARD, &mime, pipe);
     }
 
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
         let current = &mut self.selections.clipboard_source;
         if current.as_ref().is_some_and(|ours| ours.inner() == source) {
             *current = None;
+            self.selections.offers[CLIPBOARD] = None;
         }
     }
 
@@ -458,19 +503,21 @@ impl PrimarySelectionDeviceHandler for Window {
         _: &QueueHandle<Self>,
         device: &ZwpPrimarySelectionDeviceV1,
     ) {
-        let Some(offer) = (self.selections.primary_device.as_ref())
-            .filter(|ours| ours.inner() == device)
-            .and_then(|ours| ours.data().selection_offer())
+        let Some(ours) =
+            (self.selections.primary_device.as_ref()).filter(|ours| ours.inner() == device)
         else {
             return;
         };
-        let own_mime = &self.selections.own_mime;
-        let Some(mime) = offer.with_mime_types(|mimes| pick(mimes, own_mime)) else {
-            return;
-        };
-        if let Ok(pipe) = offer.receive(mime.to_string()) {
+        let offer = ours.data().selection_offer();
+        let mimes = (offer.as_ref())
+            .map_or_else(Vec::new, |offer| offer.with_mime_types(<[String]>::to_vec));
+        let mime = self.selections.offered(PRIMARY, &mimes);
+        if let (Some(mime), Some(offer)) = (mime, offer)
+            && let Ok(pipe) = offer.receive(mime.to_string())
+        {
             self.read_selection(PRIMARY, pipe);
         }
+        self.request_frame();
     }
 }
 
@@ -483,7 +530,7 @@ impl PrimarySelectionSourceHandler for Window {
         mime: String,
         pipe: WritePipe,
     ) {
-        self.write_selection(PRIMARY, &mime, pipe);
+        self.selections.send(PRIMARY, &mime, pipe);
     }
 
     fn cancelled(
@@ -495,6 +542,7 @@ impl PrimarySelectionSourceHandler for Window {
         let current = &mut self.selections.primary_source;
         if current.as_ref().is_some_and(|ours| ours.inner() == source) {
             *current = None;
+            self.selections.offers[PRIMARY] = None;
         }
     }
 }

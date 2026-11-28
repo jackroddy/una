@@ -2,7 +2,9 @@ use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write;
 use std::ops::Range;
+use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 
 use crate::app::Waker;
@@ -263,12 +265,18 @@ pub struct FrameInput {
     /// The clipboard's text, as una last read it.
     pub clipboard: Option<String>,
 
+    /// The MIME types of the clipboard's offer.
+    pub clipboard_types: Vec<String>,
+
     /// The primary selection's text, as una last read it.
     pub primary: Option<String>,
+
+    /// The MIME types of the primary selection's offer.
+    pub primary_types: Vec<String>,
 }
 
 /// What the frame wants from the window. The loop reads it after `end`.
-#[derive(Clone, PartialEq, Default, Debug)]
+#[derive(Default, Debug)]
 pub struct Requests {
     /// The pointer's shape, or `Some(None)` to hide the pointer.
     pub cursor: Option<Option<Cursor>>,
@@ -285,11 +293,25 @@ pub struct Requests {
     pub paint_at: Option<u64>,
     pub close: bool,
 
-    /// Text to put on the clipboard.
+    /// The text of `offer_clipboard`, when it came from `Ui::set_clipboard`.
     pub clipboard: Option<String>,
 
-    /// Text to put on the primary selection.
+    /// An offer to put on the clipboard.
+    pub offer_clipboard: Option<SelectionOffer>,
+
+    /// MIME types to read from the clipboard's offer, each with the write
+    /// end of the pipe it goes to.
+    pub receive_clipboard: Vec<(String, OwnedFd)>,
+
+    /// The text of `offer_primary`, when it came from `Ui::set_primary`.
     pub primary: Option<String>,
+
+    /// An offer to put on the primary selection.
+    pub offer_primary: Option<SelectionOffer>,
+
+    /// MIME types to read from the primary selection's offer, each with
+    /// the write end of the pipe it goes to.
+    pub receive_primary: Vec<(String, OwnedFd)>,
 
     /// An input method is wanted, with the caret at this rectangle.
     pub text_input: Option<Rect>,
@@ -299,6 +321,54 @@ pub struct Requests {
 
     /// Whether the compositor is to pass every key chord to the window.
     pub inhibit_shortcuts: Option<bool>,
+}
+
+/// An offer of a selection in `types`, from `Ui::offer_clipboard` or
+/// `Ui::offer_primary`.
+pub struct SelectionOffer {
+    pub types: Vec<String>,
+
+    /// Writes the data in a type to the write end of a pipe.
+    pub source: Source,
+}
+
+/// What writes an offer's data, from `Ui::offer_clipboard`.
+type Source = Box<dyn FnMut(&str, OwnedFd)>;
+
+impl std::fmt::Debug for SelectionOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("SelectionOffer")
+            .field("types", &self.types)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The text types una offers, and reads in this order of preference.
+pub(crate) const TEXT_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+
+/// A source that writes `text` in any type, on a thread of its own so a
+/// slow reader holds up nothing.
+fn text_source(text: &str) -> impl FnMut(&str, OwnedFd) + 'static {
+    let bytes: std::sync::Arc<[u8]> = text.as_bytes().into();
+    move |_, fd| {
+        let bytes = bytes.clone();
+        std::thread::spawn(move || {
+            // the app that asks may have made the pipe non-blocking
+            if rustix::io::ioctl_fionbio(&fd, false).is_ok() {
+                let _ = std::fs::File::from(fd).write_all(&bytes);
+            }
+        });
+    }
+}
+
+/// The read and write ends of a pipe for `mime`, or `None` when `types`
+/// lacks it or the pipe cannot be made.
+fn receive_pipe(types: &[String], mime: &str) -> Option<(OwnedFd, OwnedFd)> {
+    if !types.iter().any(|offered| offered == mime) {
+        return None;
+    }
+    let (reader, writer) = std::io::pipe().ok()?;
+    Some((reader.into(), writer.into()))
 }
 
 /// A set of boxes drawn above the ones below it, and hit before them.
@@ -523,7 +593,9 @@ pub struct Ui {
     now_ms: u64,
     events: Vec<Event>,
     clipboard: Option<String>,
+    clipboard_types: Vec<String>,
     primary: Option<String>,
+    primary_types: Vec<String>,
 
     /// The number of builds begun, which stamps the state each touches.
     builds: u64,
@@ -633,7 +705,9 @@ impl Ui {
             now_ms: 0,
             events: Vec::new(),
             clipboard: None,
+            clipboard_types: Vec::new(),
             primary: None,
+            primary_types: Vec::new(),
             builds: 0,
             boxes: Vec::new(),
             roots: [None; 4],
@@ -691,7 +765,9 @@ impl Ui {
                 now_ms,
                 events: Vec::new(),
                 clipboard: ui.clipboard.take(),
+                clipboard_types: std::mem::take(&mut ui.clipboard_types),
                 primary: ui.primary.take(),
+                primary_types: std::mem::take(&mut ui.primary_types),
             };
             ui.begin(input);
             build(ui);
@@ -716,7 +792,9 @@ impl Ui {
         self.now_ms = input.now_ms;
         self.events = input.events;
         self.clipboard = input.clipboard;
+        self.clipboard_types = input.clipboard_types;
         self.primary = input.primary;
+        self.primary_types = input.primary_types;
         self.builds += 1;
         self.asked_close.set(false);
         self.running = self.route.run.take();
@@ -1140,8 +1218,44 @@ impl Ui {
     }
 
     pub fn set_clipboard(&mut self, text: &str) {
+        let types = TEXT_TYPES.map(str::to_string).to_vec();
+        self.offer_clipboard(types, text_source(text));
         self.clipboard = Some(text.to_string());
         self.requests.clipboard = Some(text.to_string());
+    }
+
+    /// The MIME types of the clipboard's offer, such as `image/png`.
+    pub fn clipboard_types(&self) -> &[String] {
+        &self.clipboard_types
+    }
+
+    /// The read end of a pipe the clipboard's data in `mime` arrives on,
+    /// or `None` when the clipboard has no `mime`.
+    pub fn receive_clipboard(&mut self, mime: &str) -> Option<OwnedFd> {
+        let (reader, writer) = receive_pipe(&self.clipboard_types, mime)?;
+        self.requests
+            .receive_clipboard
+            .push((mime.to_string(), writer));
+        Some(reader)
+    }
+
+    /// Puts an offer of `types` on the clipboard, until another offer
+    /// replaces it. una calls `source` with the type another app asks for
+    /// and the write end of a pipe to write it to. `source` runs on the
+    /// window's thread, so a source that writes more than a pipe holds
+    /// writes on another thread.
+    pub fn offer_clipboard(
+        &mut self,
+        types: Vec<String>,
+        source: impl FnMut(&str, OwnedFd) + 'static,
+    ) {
+        self.clipboard = None;
+        self.clipboard_types = types.clone();
+        self.requests.clipboard = None;
+        self.requests.offer_clipboard = Some(SelectionOffer {
+            types,
+            source: Box::new(source),
+        });
     }
 
     /// The primary selection's text, as una last read it.
@@ -1150,8 +1264,40 @@ impl Ui {
     }
 
     pub fn set_primary(&mut self, text: &str) {
+        let types = TEXT_TYPES.map(str::to_string).to_vec();
+        self.offer_primary(types, text_source(text));
         self.primary = Some(text.to_string());
         self.requests.primary = Some(text.to_string());
+    }
+
+    /// The MIME types of the primary selection's offer.
+    pub fn primary_types(&self) -> &[String] {
+        &self.primary_types
+    }
+
+    /// The read end of a pipe the primary selection's data in `mime`
+    /// arrives on, or `None` when the primary selection has no `mime`.
+    pub fn receive_primary(&mut self, mime: &str) -> Option<OwnedFd> {
+        let (reader, writer) = receive_pipe(&self.primary_types, mime)?;
+        self.requests
+            .receive_primary
+            .push((mime.to_string(), writer));
+        Some(reader)
+    }
+
+    /// `offer_clipboard`, for the primary selection.
+    pub fn offer_primary(
+        &mut self,
+        types: Vec<String>,
+        source: impl FnMut(&str, OwnedFd) + 'static,
+    ) {
+        self.primary = None;
+        self.primary_types = types.clone();
+        self.requests.primary = None;
+        self.requests.offer_primary = Some(SelectionOffer {
+            types,
+            source: Box::new(source),
+        });
     }
 
     pub fn take_requests(&mut self) -> Requests {
@@ -1201,6 +1347,55 @@ mod tests {
         }
     }
 
+    fn read_all(pipe: OwnedFd) -> String {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(pipe), &mut text).unwrap();
+        text
+    }
+
+    #[test]
+    fn an_offer_with_no_text_lists_its_types_and_leaves_no_clipboard_text() {
+        let mut seen = Vec::new();
+        let steps = vec![(0, Vec::new()), (1, Vec::new())];
+        test::frames_with_selections(WINDOW, [Some("old"), None], steps, |ui| {
+            seen.push((
+                ui.clipboard().map(str::to_string),
+                ui.clipboard_types().len(),
+            ));
+            if ui.now_ms() == 0 {
+                ui.offer_clipboard(vec!["image/png".to_string()], |_, _| {});
+            }
+        });
+        assert_eq!(seen[0], (Some("old".to_string()), 3));
+        assert_eq!(seen.last(), Some(&(None, 1)));
+    }
+
+    #[test]
+    fn a_receive_gives_a_pipe_only_for_a_type_the_clipboard_has() {
+        let mut ui = Ui::new();
+        ui.clipboard_types = vec!["image/png".to_string()];
+        assert!(ui.receive_clipboard("text/plain").is_none());
+        let reader = ui.receive_clipboard("image/png").unwrap();
+        let (mime, writer) = ui.take_requests().receive_clipboard.pop().unwrap();
+        assert_eq!(mime, "image/png");
+        std::fs::File::from(writer).write_all(b"png").unwrap();
+        assert_eq!(read_all(reader), "png");
+    }
+
+    #[test]
+    fn set_clipboard_offers_the_text_types_and_writes_the_text_to_each_pipe() {
+        let mut ui = Ui::new();
+        ui.set_clipboard("copied");
+        assert_eq!(ui.clipboard(), Some("copied"));
+        let requests = ui.take_requests();
+        assert_eq!(requests.clipboard.as_deref(), Some("copied"));
+        let mut offer = requests.offer_clipboard.unwrap();
+        assert_eq!(offer.types, TEXT_TYPES);
+        let (reader, writer) = std::io::pipe().unwrap();
+        (offer.source)("text/plain", writer.into());
+        assert_eq!(read_all(reader.into()), "copied");
+    }
+
     #[test]
     fn scale_is_the_window_scale_in_120ths_the_frame_was_given() {
         let mut ui = Ui::new();
@@ -1213,7 +1408,9 @@ mod tests {
                 now_ms: 0,
                 events: Vec::new(),
                 clipboard: None,
+                clipboard_types: Vec::new(),
                 primary: None,
+                primary_types: Vec::new(),
             };
             ui.frame(input, |ui| seen.push(ui.scale()));
         }

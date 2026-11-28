@@ -11,7 +11,7 @@ use crate::scene::{Scene, Shape};
 use crate::text::{Font, Fonts};
 use crate::theme::{Settings, SettingsLayer, Theme};
 use crate::ui::{FrameInput, Metrics, Ui};
-use crate::wayland::{Due, Window};
+use crate::wayland::{CLIPBOARD, Due, PRIMARY, Window};
 
 /// How often the theme and settings files are checked for a change.
 const REFRESH_MS: u64 = 1000;
@@ -183,8 +183,10 @@ impl App {
                 metrics: metrics(self.ui.fonts()),
                 now_ms: now,
                 events: self.window.take_events(),
-                clipboard: self.window.clipboard(),
-                primary: self.window.primary(),
+                clipboard: self.window.selection_text(CLIPBOARD),
+                clipboard_types: self.window.selection_types(CLIPBOARD),
+                primary: self.window.selection_text(PRIMARY),
+                primary_types: self.window.selection_types(PRIMARY),
             };
             let scene = self.ui.frame(input, &mut frame);
             let requests = self.ui.take_requests();
@@ -197,11 +199,19 @@ impl App {
             if let Some(cursor) = requests.cursor {
                 self.window.set_cursor(cursor);
             }
-            if let Some(text) = requests.clipboard {
-                self.window.set_clipboard(text);
+            if let Some(offer) = requests.offer_clipboard {
+                self.window
+                    .offer_selection(CLIPBOARD, offer, requests.clipboard);
             }
-            if let Some(text) = requests.primary {
-                self.window.set_primary(text);
+            for (mime, pipe) in requests.receive_clipboard {
+                self.window.receive_selection(CLIPBOARD, mime, pipe);
+            }
+            if let Some(offer) = requests.offer_primary {
+                self.window
+                    .offer_selection(PRIMARY, offer, requests.primary);
+            }
+            for (mime, pipe) in requests.receive_primary {
+                self.window.receive_selection(PRIMARY, mime, pipe);
             }
             self.window.set_text_input(requests.text_input);
             if let Some(layer) = requests.settings_layer {
