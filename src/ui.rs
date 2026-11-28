@@ -27,6 +27,7 @@ mod pick;
 mod route;
 mod scroll;
 mod surface;
+mod table;
 #[cfg(test)]
 pub(crate) mod test;
 mod tree;
@@ -39,6 +40,7 @@ pub use field::FieldSignal;
 pub use overlay::{Answer, Choice, MenuEntry, MenuSignal};
 use route::{Route, Typed};
 use surface::Shown;
+pub use table::Column;
 pub use tree::{TreeRow, TreeSignal};
 pub use widgets::{ListSignal, Style, TabsSignal};
 
@@ -346,6 +348,10 @@ struct Node {
     /// included, as a terminal does.
     terminal: bool,
 
+    /// The box cuts its children along its flow to its inner length, so
+    /// text that does not fit ends in an ellipsis.
+    cut: bool,
+
     draw: Option<Draw>,
 }
 
@@ -378,6 +384,7 @@ impl Node {
             surface: None,
             image: None,
             terminal: false,
+            cut: false,
             draw: None,
         }
     }

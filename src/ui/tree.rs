@@ -53,20 +53,15 @@ impl Ui {
         mut row: impl FnMut(&mut Ui, usize),
     ) -> TreeSignal {
         let toggled = Cell::new(None);
-        let list = self.list_with_keys(
-            id,
-            rows.len(),
-            height,
-            selected,
-            |ui, index| {
-                if ui.tree_arrow(rows[index]) {
-                    toggled.set(Some(index));
-                    ui.focus(id);
-                }
-                row(ui, index);
-            },
-            |key, current| tree_key(rows, key, current, &toggled),
-        );
+        let more_keys = |key, current| tree_key(rows, key, current, &toggled);
+        let input = self.list_input(id, rows.len(), height, selected, more_keys);
+        let list = self.list_build(id, &[], rows.len(), selected, input, |ui, index| {
+            if ui.tree_arrow(rows[index]) {
+                toggled.set(Some(index));
+                ui.focus(id);
+            }
+            row(ui, index);
+        });
         TreeSignal {
             signal: list.signal,
             toggled: toggled.get(),

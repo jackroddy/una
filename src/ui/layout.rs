@@ -84,6 +84,24 @@ fn size(boxes: &mut [Node], axis: usize, metrics: Metrics) {
     // Fill children share it
     for i in 0..boxes.len() {
         share(boxes, &lengths, i, axis);
+        if boxes[i].cut && boxes[i].flow.axis() == axis {
+            cut(boxes, i, axis);
+        }
+    }
+}
+
+/// Cuts the in-flow children of `parent` along `axis` to the room its
+/// earlier children leave.
+fn cut(boxes: &mut [Node], parent: usize, axis: usize) {
+    let mut left = (extent(boxes[parent].rect, axis) - pad(&boxes[parent], axis)).max(0);
+    let mut next = boxes[parent].first_child;
+    while let Some(child) = next {
+        if boxes[child].float.is_none() {
+            let size = extent_mut(&mut boxes[child].rect, axis);
+            *size = (*size).min(left);
+            left -= *size;
+        }
+        next = boxes[child].next_sibling;
     }
 }
 

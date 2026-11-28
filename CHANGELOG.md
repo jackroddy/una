@@ -12,6 +12,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 ### Added
 
 - `SettingsLayer`, what one settings file sets, with `None` for each key the file leaves out. `SettingsLayer::parse` reads one from a file's text and path, and fails with `SettingsError` only when the text is not TOML. A relative `theme` starts in that file's directory. `Settings::merge` lays a layer over settings, and merges `keys` and `colors` per key. `App::settings_layer` lays an app's own layer over una's settings, and una lays it again after every reload of `una.toml`. `Ui::set_settings_layer` replaces that layer from a frame through `Requests::settings_layer`, for an app that watches its own file.
+- `Ui::table`, a list of rows under a header of column titles. Each `Column` has a title and a width of `Length::Cells` or `Length::Fill`. una leaves one cell between columns. Text that does not fit its column ends in an ellipsis. The table takes its height as `Ui::list` does, counted below the header. It builds only the rows in view. Its keys, clicks and wheel work as in `Ui::list`. `examples/table.rs` shows a table of 100,000 rows.
 - An empty chord in `[keys]` unbinds a command, so `zoom = ""` under `[keys.pane]` leaves `pane.zoom` with no chord.
 
 ### Changed

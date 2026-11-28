@@ -30,7 +30,7 @@ pub use surface::{Buffer, Format, Surface, SurfaceSignal};
 pub use text::{Font, Fonts, Glyph, columns, fit, tail};
 pub use theme::{Palette, Rgba, SHADOW, Settings, SettingsError, SettingsLayer, Theme, mix};
 pub use ui::{
-    Align, Answer, Choice, FieldSignal, Flow, FrameInput, Id, Layer, Length, ListSignal, Look,
-    MenuEntry, MenuSignal, Metrics, PanePart, PanesSignal, Pinch, Requests, RowsSignal, Signal,
-    Span, Spec, Style, TabsSignal, TreeRow, TreeSignal, Ui,
+    Align, Answer, Choice, Column, FieldSignal, Flow, FrameInput, Id, Layer, Length, ListSignal,
+    Look, MenuEntry, MenuSignal, Metrics, PanePart, PanesSignal, Pinch, Requests, RowsSignal,
+    Signal, Span, Spec, Style, TabsSignal, TreeRow, TreeSignal, Ui,
 };

@@ -1,7 +1,7 @@
 use std::mem;
 
 use super::scroll::{RowsState, rows_height};
-use super::{Flow, Id, Length, Look, Signal, Span, Spec, Ui, hash};
+use super::{Column, Flow, Id, Length, Look, Signal, Span, Spec, Ui, hash};
 use crate::grid::{Size, scaled};
 use crate::image::Image;
 use crate::input::Key;
@@ -162,6 +162,25 @@ pub struct ListSignal {
 
     /// The row that was double clicked or had Enter pressed on it.
     pub activated: Option<usize>,
+}
+
+/// What `Ui::list_input` found for the list it is about to build.
+pub(super) struct ListInput {
+    rows_id: Id,
+    bar_id: Id,
+    row_height: i32,
+
+    /// The height of the rows box.
+    height: Length,
+
+    /// The height inside the rows box.
+    room: i32,
+
+    /// How many whole rows fit in `room`.
+    whole: usize,
+
+    /// The row Enter was pressed on.
+    activated: Option<usize>,
 }
 
 /// A bar's span over `count` rows with `whole` of them in view, from `first`.
@@ -431,26 +450,27 @@ impl Ui {
         selected: &mut usize,
         row: impl FnMut(&mut Ui, usize),
     ) -> ListSignal {
-        self.list_with_keys(id, count, height, selected, row, |_, _| None)
+        let input = self.list_input(id, count, height, selected, |_, _| None);
+        self.list_build(id, &[], count, selected, input, row)
     }
 
-    /// `list`, where `more_keys` takes each key the list does not with the
-    /// selected row, and returns the row to select, or `None` to leave the
-    /// key unused.
-    pub(super) fn list_with_keys(
+    /// Moves `selected` by the keys pressed on the list with this id, and
+    /// its rows by a drag on its bar, before the list is built.
+    /// `more_keys` takes each key the list does not with the selected
+    /// row, and returns the row to select, or `None` to leave the key
+    /// unused.
+    pub(super) fn list_input(
         &mut self,
         id: Id,
         count: usize,
         height: Length,
         selected: &mut usize,
-        mut row: impl FnMut(&mut Ui, usize),
         mut more_keys: impl FnMut(Key, usize) -> Option<usize>,
-    ) -> ListSignal {
+    ) -> ListInput {
         let style = self.style;
-        let disabled = self.disabled;
         let row_height = style.px(self, style.row).max(1);
         let rows_id = Id(super::hash(id.0, "##rows").max(1));
-        let bar_id = if disabled {
+        let bar_id = if self.disabled {
             Id::NONE
         } else {
             Id(super::hash(id.0, "##bar").max(1))
@@ -459,7 +479,7 @@ impl Ui {
         let room = self.rows_room(rows_id, height, [0; 4]);
         let whole = (room / row_height) as usize;
         let mut activated = None;
-        if !disabled {
+        if !self.disabled {
             activated = self.list_keys(id, rows_id, count, whole.max(1), selected, &mut more_keys);
             let first = self.state::<RowsState>(rows_id).first;
             let span = rows_span(count, first, whole);
@@ -467,12 +487,47 @@ impl Ui {
                 self.scroll_rows_to(rows_id, first.round() as usize);
             }
         }
+        ListInput {
+            rows_id,
+            bar_id,
+            row_height,
+            height,
+            room,
+            whole,
+            activated,
+        }
+    }
+
+    /// Builds the list `list_input` took the input of, with a header that
+    /// titles `columns` when there are any.
+    pub(super) fn list_build(
+        &mut self,
+        id: Id,
+        columns: &[Column],
+        count: usize,
+        selected: &mut usize,
+        input: ListInput,
+        mut row: impl FnMut(&mut Ui, usize),
+    ) -> ListSignal {
+        let style = self.style;
+        let disabled = self.disabled;
+        let ListInput {
+            rows_id,
+            bar_id,
+            row_height,
+            height,
+            room,
+            whole,
+            mut activated,
+        } = input;
         let line = self.line();
         let outer = Spec {
             id,
-            flow: Flow::Row,
             width: Length::Fill(1),
-            height,
+            height: match height {
+                Length::Fill(_) => height,
+                _ => Length::Children,
+            },
             pad: [line; 4],
             radius: style.px(self, style.radius),
             look: style.plain,
@@ -480,48 +535,60 @@ impl Ui {
             focus: !disabled,
             ..Spec::default()
         };
+        let body = Spec {
+            flow: Flow::Row,
+            width: Length::Fill(1),
+            height,
+            ..Spec::default()
+        };
+        let bar = rows_span(count, 0, whole).overflows();
         let signal = self.group(outer, |ui| {
-            let rows = Spec {
-                id: rows_id,
-                width: Length::Fill(1),
-                height,
-                ..Spec::default()
-            };
-            let rows = ui.rows(rows, count, row_height, |ui, index| {
-                let is_selected = index == *selected;
-                let look = match (disabled, is_selected) {
-                    (true, _) => style.disabled,
-                    (false, true) => style.selected,
-                    (false, false) => style.plain,
-                };
-                let inset = style.px(ui, style.inset);
-                let spec = Spec {
-                    id: if disabled { Id::NONE } else { ui.id("row") },
-                    flow: Flow::Row,
+            if !columns.is_empty() {
+                ui.table_header(columns, bar);
+            }
+            ui.group(body, |ui| {
+                let rows = Spec {
+                    id: rows_id,
                     width: Length::Fill(1),
-                    height: Length::Fill(1),
-                    pad: [inset, 0, inset, 0],
-                    radius: style.px(ui, style.row_radius),
-                    look,
-                    hovered: (!disabled).then_some(style.hovered),
-                    click: !disabled,
+                    height,
                     ..Spec::default()
                 };
-                let face = if is_selected { style.bold } else { style.face };
-                let row_style = Style { face, ..style };
-                let clicked = ui.group(spec, |ui| ui.style(row_style, |ui| row(ui, index)));
-                if clicked.clicked {
-                    *selected = index;
-                    ui.focus(id);
-                }
-                if clicked.double_clicked {
-                    activated = Some(index);
+                let rows = ui.rows(rows, count, row_height, |ui, index| {
+                    let is_selected = index == *selected;
+                    let look = match (disabled, is_selected) {
+                        (true, _) => style.disabled,
+                        (false, true) => style.selected,
+                        (false, false) => style.plain,
+                    };
+                    let inset = style.px(ui, style.inset);
+                    let spec = Spec {
+                        id: if disabled { Id::NONE } else { ui.id("row") },
+                        flow: Flow::Row,
+                        width: Length::Fill(1),
+                        height: Length::Fill(1),
+                        pad: [inset, 0, inset, 0],
+                        radius: style.px(ui, style.row_radius),
+                        look,
+                        hovered: (!disabled).then_some(style.hovered),
+                        click: !disabled,
+                        ..Spec::default()
+                    };
+                    let face = if is_selected { style.bold } else { style.face };
+                    let row_style = Style { face, ..style };
+                    let clicked = ui.group(spec, |ui| ui.style(row_style, |ui| row(ui, index)));
+                    if clicked.clicked {
+                        *selected = index;
+                        ui.focus(id);
+                    }
+                    if clicked.double_clicked {
+                        activated = Some(index);
+                    }
+                });
+                if bar {
+                    let span = rows_span(count, rows.visible.start, whole);
+                    ui.scroll_bar(bar_id, Axis::Vertical, span, room);
                 }
             });
-            let span = rows_span(count, rows.visible.start, whole);
-            if span.overflows() {
-                ui.scroll_bar(bar_id, Axis::Vertical, span, room);
-            }
         });
         ListSignal { signal, activated }
     }
