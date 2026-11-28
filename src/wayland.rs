@@ -132,6 +132,9 @@ impl Window {
 
         let compositor =
             CompositorState::bind(&globals, &queue).map_err(|_| Error::Missing("wl_compositor"))?;
+        if compositor.wl_compositor().version() < 4 {
+            return Err(Error::Missing("wl_compositor version 4"));
+        }
         let shell = XdgShell::bind(&globals, &queue).map_err(|_| Error::Missing("xdg_wm_base"))?;
         let shm = Shm::bind(&globals, &queue).map_err(|_| Error::Missing("wl_shm"))?;
         let subcompositor =

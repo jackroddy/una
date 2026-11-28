@@ -213,7 +213,7 @@ impl Pane {
         };
         if self.fresh || self.shown.is_none() {
             self.surface.attach(Some(&buffer.wl_buffer), 0, 0);
-            self.surface.damage(0, 0, i32::MAX, i32::MAX);
+            self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
             buffer.busy = true;
             self.fresh = false;
         } else if self.shown == Some(placement) {
