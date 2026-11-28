@@ -5,8 +5,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Jack Roddy <jack.w.roddy@gmail.com>"]
 repository = "https://github.com/jackroddy/una"
-description = "A UI kit for Wayland apps: one window, panes on a monospace grid, and widgets."
-exclude = ["CLAUDE.md", "assets"]
+description = "A windowing and UI kit for Wayland: one window split into panes, and widgets."
+exclude = [".claude", "CLAUDE.md", "assets"]
 
 [dependencies]
 calloop = "0.14.5"
