@@ -17,6 +17,7 @@ mod bar;
 mod chrome;
 mod color;
 mod command;
+mod drag;
 mod draw;
 mod editor;
 mod field;
@@ -420,6 +421,10 @@ struct Tree {
 
     /// The boxes that take Tab in place of moving focus.
     tab_takers: HashSet<Id>,
+
+    /// The boxes the build called `Ui::dropped` for while a drag of
+    /// their payload's type went on.
+    drop_takers: HashSet<Id>,
 }
 
 impl Tree {
@@ -571,6 +576,9 @@ pub struct Ui {
     /// The boxes this build has taken Tab for.
     tab_takers: HashSet<Id>,
 
+    /// The drop sites this build has built.
+    drop_takers: HashSet<Id>,
+
     /// Each `text` view of this build, with the width of its cell and
     /// what `Ui::text_columns` gave for it during the build.
     text_widths: Vec<(Id, i32, Option<usize>)>,
@@ -647,6 +655,7 @@ impl Ui {
             query_read: Cell::new(false),
             key_takers: HashSet::new(),
             tab_takers: HashSet::new(),
+            drop_takers: HashSet::new(),
             text_widths: Vec::new(),
             chords: HashMap::new(),
             running: None,
@@ -716,6 +725,7 @@ impl Ui {
         self.query_read.set(false);
         self.key_takers.clear();
         self.tab_takers.clear();
+        self.drop_takers.clear();
         self.text_widths.clear();
         self.route.take(&self.events, &self.last);
         self.boxes.clear();
@@ -756,6 +766,7 @@ impl Ui {
             commands: std::mem::take(&mut self.commands),
             key_takers: std::mem::take(&mut self.key_takers),
             tab_takers: std::mem::take(&mut self.tab_takers),
+            drop_takers: std::mem::take(&mut self.drop_takers),
         };
         let builds = self.builds;
         self.menu.take_if(|menu| menu.built != builds);

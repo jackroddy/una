@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::collections::HashMap;
 
 use super::{Id, Layer, Node, Pinch, Signal, Tree};
@@ -69,6 +70,20 @@ pub(super) struct Route {
     /// The id of the command a chord or the palette ran, which runs
     /// in the next build.
     pub run: Option<String>,
+
+    /// Where the left button last went down.
+    pub press_at: Option<(f64, f64)>,
+
+    /// The payload of the drag going on, from one of the app's boxes or
+    /// from another app.
+    pub drag: Option<Box<dyn Any>>,
+
+    /// The drop site under the pointer while a drag goes on.
+    drop_hot: Id,
+
+    /// The payload dropped in this build, with the drop site it was
+    /// dropped on.
+    pub dropped: Option<(Id, Box<dyn Any>)>,
 }
 
 impl Tree {
@@ -85,9 +100,21 @@ impl Tree {
     /// higher stops the search whether or not it is picked, and passes
     /// the hit to the nearest of its ancestors at `at` that is picked.
     fn hit(&self, at: (f64, f64), wants: impl Fn(&Node) -> bool) -> Id {
+        self.hit_below(Layer::Tooltip, at, wants)
+    }
+
+    /// The drop site at `at`. The boxes on `Layer::Tooltip` are passed
+    /// through, since a drag's ghost is there under the pointer.
+    fn drop_site(&self, at: (f64, f64)) -> Id {
+        self.hit_below(Layer::Modal, at, |node| self.drop_takers.contains(&node.id))
+    }
+
+    /// `hit` among the boxes on `top` and the layers below it.
+    fn hit_below(&self, top: Layer, at: (f64, f64), wants: impl Fn(&Node) -> bool) -> Id {
         let picked = |node: &Node| node.id != Id::NONE && wants(node);
         let found = (self.order.iter().rev())
             .map(|&i| &self.boxes[i])
+            .filter(|node| node.layer <= top)
             .find(|node| {
                 // a layer root is the whole window and stops nothing
                 let blocks = node.layer >= Layer::Popup && node.parent.is_some();
@@ -149,6 +176,7 @@ impl Route {
         self.pressed = Id::NONE;
         self.input.clear();
         self.close = false;
+        self.dropped = None;
         for event in events {
             match event {
                 Event::Key(key) => self.key(key, tree),
@@ -197,6 +225,22 @@ impl Route {
             }
         }
         self.hot = self.pointer.map_or(Id::NONE, |at| tree.hit(at, clickable));
+        self.drop_hot = match (&self.drag, self.pointer) {
+            (Some(_), Some(at)) => tree.drop_site(at),
+            _ => Id::NONE,
+        };
+    }
+
+    /// Ends the drag going on with a drop at `at`, on the drop site there
+    /// if there is one.
+    fn drop(&mut self, at: (f64, f64), tree: &Tree) {
+        let Some(payload) = self.drag.take() else {
+            return;
+        };
+        let site = tree.drop_site(at);
+        if site != Id::NONE {
+            self.dropped = Some((site, payload));
+        }
     }
 
     fn move_to(&mut self, at: (f64, f64)) {
@@ -214,6 +258,7 @@ impl Route {
             (Button::Left, true) => {
                 self.capture = target;
                 self.pressed = target;
+                self.press_at = Some(at);
                 if target != Id::NONE {
                     self.hits.entry(target).or_default().pressed = true;
                     if tree.find(target).is_some_and(|node| node.focus) {
@@ -225,6 +270,9 @@ impl Route {
             }
             (Button::Left, false) => {
                 let captured = std::mem::take(&mut self.capture);
+                if captured != Id::NONE {
+                    self.drop(at, tree);
+                }
                 if captured != Id::NONE && captured == target {
                     self.click(target, time_ms, at);
                 }
@@ -328,9 +376,10 @@ impl Route {
     }
 
     /// Whether the pointer is over the box with this id, and no other
-    /// box holds it.
+    /// box holds it, or it is the drop site under a drag.
     pub fn hovered(&self, id: Id) -> bool {
-        self.hot == id && (self.capture == Id::NONE || self.capture == id)
+        (self.hot == id && (self.capture == Id::NONE || self.capture == id))
+            || (id != Id::NONE && self.drop_hot == id)
     }
 
     pub fn signal(&self, id: Id, rect: Rect) -> Signal {
