@@ -55,6 +55,17 @@ impl<'a> MenuEntry<'a> {
     }
 }
 
+/// What a menu did in one frame.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct MenuSignal {
+    /// The entry that ran.
+    pub ran: Option<usize>,
+
+    /// The highlighted entry, which the arrow keys and the pointer move,
+    /// while the menu stays open.
+    pub selected: Option<usize>,
+}
+
 /// How a dialog was answered.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Answer {
@@ -221,10 +232,19 @@ impl Ui {
         self.menu.as_ref().is_some_and(|menu| menu.id == id)
     }
 
-    /// Builds the menu if it is the open one. Returns the entry that was
-    /// run. The menu closes when a frame does not build it, on Escape, on a
-    /// press outside it, and when an entry runs.
-    pub fn menu(&mut self, id: Id, entries: &[MenuEntry]) -> Option<usize> {
+    /// Builds the menu if it is the open one. The menu closes when a frame
+    /// does not build it, on Escape, on a press outside it, and when an
+    /// entry runs.
+    pub fn menu(&mut self, id: Id, entries: &[MenuEntry]) -> MenuSignal {
+        let ran = self.build_menu(id, entries);
+        let selected = (self.menu.as_ref())
+            .filter(|menu| menu.id == id)
+            .map(|menu| menu.selected);
+        MenuSignal { ran, selected }
+    }
+
+    /// Builds the menu if it is the open one, and returns the entry that ran.
+    fn build_menu(&mut self, id: Id, entries: &[MenuEntry]) -> Option<usize> {
         let mut menu = self.menu.take_if(|menu| menu.id == id)?;
         let style = Style::small(&self.palette);
         let rect = inside(menu.at, self.menu_size(&style, entries), self.window);
@@ -342,8 +362,8 @@ impl Ui {
         }
     }
 
-    /// A button that opens a menu below itself. Returns the entry that was run.
-    pub fn menu_button(&mut self, label: &str, entries: &[MenuEntry]) -> Option<usize> {
+    /// A button that opens a menu below itself.
+    pub fn menu_button(&mut self, label: &str, entries: &[MenuEntry]) -> MenuSignal {
         let signal = self.button(label);
         let menu = Id(hash(signal.id.0, "##menu").max(1));
         if signal.id != Id::NONE && signal.clicked {
@@ -408,7 +428,7 @@ impl Ui {
                 .iter()
                 .map(|option| MenuEntry::new(option))
                 .collect();
-            if let Some(index) = self.menu(menu, &entries) {
+            if let Some(index) = self.build_menu(menu, &entries) {
                 *selected = index;
             }
         }
@@ -903,7 +923,7 @@ mod tests {
                 ui.open_menu(id, at);
                 open = false;
             }
-            if let Some(index) = ui.menu(id, entries) {
+            if let Some(index) = ui.menu(id, entries).ran {
                 runs.push(index);
                 open = true;
             }
@@ -1007,6 +1027,38 @@ mod tests {
             ui.menu(id, &entries());
         });
         assert_eq!(runs, 1);
+    }
+
+    #[test]
+    fn the_menu_reports_the_entry_the_pointer_or_the_arrows_select_until_one_runs() {
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![move_to(row_at(2))]),
+            (2, press_key(Key::Down)),
+            (3, press_key(Key::Enter)),
+        ];
+        let mut signals = Vec::new();
+        let mut open = true;
+        frames(WINDOW, steps, |ui| {
+            let id = ui.id("menu");
+            if open {
+                ui.open_menu(id, AT);
+                open = false;
+            }
+            signals.push(ui.menu(id, &entries()));
+        });
+        let selected = |selected| MenuSignal {
+            ran: None,
+            selected: Some(selected),
+        };
+        let ran = MenuSignal {
+            ran: Some(3),
+            selected: None,
+        };
+        assert_eq!(signals[0], selected(0));
+        assert_eq!(signals[1], selected(2));
+        assert_eq!(signals[3], selected(3));
+        assert_eq!(signals[5], ran);
     }
 
     #[test]
@@ -1176,7 +1228,7 @@ mod tests {
             (3000, click((20.0, 24.0 + 7.0 + 24.0 + 10.0), 3000)),
         ];
         let frames = frames(WINDOW, steps, |ui| {
-            runs.extend(ui.menu_button("File", &entries()));
+            runs.extend(ui.menu_button("File", &entries()).ran);
         });
         assert!(!frames[0].shows("Cut"));
         assert_eq!(frames[1].rect_of("Cut").y, 24 + 7 + 1);

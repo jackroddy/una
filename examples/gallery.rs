@@ -148,7 +148,7 @@ impl Gallery {
         });
         padded(ui, Length::Children, |ui| {
             ui.row(|ui| {
-                if let Some(index) = ui.menu_button("Gallery", &entries) {
+                if let Some(index) = ui.menu_button("Gallery", &entries).ran {
                     actions.push(MENU[index]);
                 }
                 ui.space(Length::Cells(1));

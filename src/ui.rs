@@ -35,7 +35,7 @@ pub use bar::Span;
 pub use chrome::{PanePart, PanesSignal};
 use command::{Command, CommandPalette};
 pub use field::FieldSignal;
-pub use overlay::{Answer, Choice, MenuEntry};
+pub use overlay::{Answer, Choice, MenuEntry, MenuSignal};
 use route::{Route, Typed};
 use surface::Shown;
 pub use tree::{TreeRow, TreeSignal};

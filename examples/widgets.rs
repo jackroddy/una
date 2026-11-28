@@ -97,8 +97,12 @@ fn main() {
             ];
             let colours = ["red", "green", "blue", "a long colour name"];
             ui.row(|ui| {
-                if let Some(index) = ui.menu_button("File", &file) {
+                let file_menu = ui.menu_button("File", &file);
+                if let Some(index) = file_menu.ran {
                     ran = format!("ran {} from the File menu", file[index].label);
+                }
+                if let Some(index) = file_menu.selected {
+                    ran = format!("{} is selected in the File menu", file[index].label);
                 }
                 ui.space(Length::Cells(1));
                 let target = ui.button("Right click me");
@@ -110,7 +114,7 @@ fn main() {
                     };
                     ui.open_menu(menu, at);
                 }
-                if let Some(index) = ui.menu(menu, &edit) {
+                if let Some(index) = ui.menu(menu, &edit).ran {
                     ran = format!("ran {} from the right-click menu", edit[index].label);
                 }
                 ui.space(Length::Cells(1));
