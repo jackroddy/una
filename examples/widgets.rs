@@ -173,7 +173,11 @@ fn main() {
             ui.label(&entered_text);
             ui.separator();
             let id = ui.id("tabs");
-            if let Some(closed) = ui.tabs(id, &tabs, &mut shown, true).closed {
+            let strip = ui.tabs(id, &tabs, &mut shown, true);
+            if let Some((index, signal)) = strip.hovered {
+                ui.tooltip(signal, &format!("Tab {} of {}", index + 1, tabs.len()));
+            }
+            if let Some(closed) = strip.closed {
                 tabs.remove(closed);
                 shown = shown.min(tabs.len().saturating_sub(1));
             }

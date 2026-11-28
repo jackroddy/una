@@ -158,10 +158,13 @@ impl Style {
 }
 
 /// What a `tabs` strip built.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub struct TabsSignal {
     /// The tab whose close button was clicked.
     pub closed: Option<usize>,
+
+    /// The tab the pointer is over, with its pill's signal.
+    pub hovered: Option<(usize, Signal)>,
 }
 
 /// What a `list` built.
@@ -327,6 +330,7 @@ impl Ui {
         closable: bool,
     ) -> TabsSignal {
         let mut closed = None;
+        let mut hovered = None;
         let strip = Spec {
             id,
             flow: Flow::Row,
@@ -340,9 +344,12 @@ impl Ui {
                     ui.space(Length::Cells(1));
                 }
                 ui.keyed(index, |ui| {
-                    let (picked, close) = ui.tab(label, index == *shown, closable);
-                    if picked {
+                    let (signal, close) = ui.tab(label, index == *shown, closable);
+                    if signal.clicked {
                         *shown = index;
+                    }
+                    if signal.hovered {
+                        hovered = Some((index, signal));
                     }
                     if close {
                         closed = Some(index);
@@ -350,11 +357,12 @@ impl Ui {
                 });
             }
         });
-        TabsSignal { closed }
+        TabsSignal { closed, hovered }
     }
 
-    /// One tab's pill, and whether it and its close mark were clicked.
-    fn tab(&mut self, label: &str, shown: bool, closable: bool) -> (bool, bool) {
+    /// One tab's pill, with a click on it or Enter or Space counted as a
+    /// click, and whether its close mark was clicked.
+    fn tab(&mut self, label: &str, shown: bool, closable: bool) -> (Signal, bool) {
         let style = self.style;
         let cell = self.metrics.cell(style.face);
         let room = (style.px(self, style.row) - cell.height).max(0);
@@ -408,7 +416,7 @@ impl Ui {
             };
             close = ui.leaf(mark).clicked;
         });
-        (click_or_key(signal).clicked, close)
+        (click_or_key(signal), close)
     }
 
     /// A scrolling list of `count` rows, `rows` of them high, each one row
@@ -853,6 +861,27 @@ mod tests {
         assert_eq!(frames[0].rect_of("two"), rect(90, 2, 30, 20));
         assert_eq!(closed, [None, Some(1), None]);
         assert_eq!(shown, 0);
+    }
+
+    #[test]
+    fn the_tab_under_the_pointer_is_reported_and_takes_a_tooltip() {
+        let mut shown = 0;
+        let mut hovered = Vec::new();
+        let steps = vec![
+            (0, vec![]),
+            (10, vec![move_to((80.0, 10.0))]),
+            (600, vec![]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            let tabs = tabs(ui, &mut shown, false);
+            hovered.push(tabs.hovered.map(|(index, _)| index));
+            if let Some((index, signal)) = tabs.hovered {
+                ui.tooltip(signal, &format!("tab {index}"));
+            }
+        });
+        assert_eq!(hovered, [None, Some(1), Some(1), Some(1)]);
+        assert!(!frames[1].shows("tab 1"));
+        assert_eq!(frames[2].rect_of("tab 1").x, 60);
     }
 
     /// A list of `count` rows, four rows high, in a box 300 wide, so its
