@@ -3,6 +3,7 @@ use super::route::Typed;
 use super::{Id, Layer, Length, Look, Spec, Style, Ui, hash};
 use crate::grid::{Point, Rect};
 use crate::input::{Chord, Event, Key, KeyEvent};
+use crate::text::tail;
 
 /// The id and title of una's own command, which opens the palette.
 const PALETTE_ID: &str = "palette.open";
@@ -20,6 +21,34 @@ pub(super) struct Command {
     pub id: String,
     pub title: String,
     pub chord: Option<Chord>,
+
+    /// The index in `Ui::groups` of the group it was declared in.
+    pub group: Option<usize>,
+}
+
+/// A command group one build declared.
+pub(super) struct Group {
+    title: String,
+
+    /// The index in `Ui::groups` of the group it was declared in.
+    parent: Option<usize>,
+
+    /// The number of commands declared before it.
+    //
+    // the palette lists a level's groups and commands in the
+    // order they were declared, by comparing this with each
+    // command's index
+    declared: usize,
+}
+
+/// What choosing a row of the palette does.
+#[derive(Clone, PartialEq)]
+enum Chosen {
+    /// Runs the command with this id.
+    Run(String),
+
+    /// Opens the group with this title.
+    Open(String),
 }
 
 /// What a build of the palette picked.
@@ -35,18 +64,11 @@ pub(super) struct CommandPalette {
     filter: String,
     selected: usize,
 
+    /// The titles of the open groups, outermost first.
+    path: Vec<String>,
+
     /// The focus before the palette opened, given back when it closes.
     return_focus: Id,
-}
-
-/// The id and title of each command whose title holds `filter`, ignoring
-/// case.
-fn matching(commands: &[Command], filter: &str) -> Vec<(String, String)> {
-    let filter = filter.to_lowercase();
-    (commands.iter())
-        .filter(|command| command.title.to_lowercase().contains(&filter))
-        .map(|command| (command.id.clone(), command.title.clone()))
-        .collect()
 }
 
 impl Ui {
@@ -79,8 +101,42 @@ impl Ui {
             id: id.to_string(),
             title: title.to_string(),
             chord,
+            group: self.group,
         });
         self.running.as_deref() == Some(id)
+    }
+
+    /// Declares a group of commands, shown in the palette as one row with
+    /// `title` that opens the commands `children` declares. Their chords
+    /// run them whether or not the group is open.
+    pub fn command_group(&mut self, title: &str, children: impl FnOnce(&mut Ui)) {
+        let parent = self.group;
+        let found =
+            (self.groups.iter()).position(|group| group.parent == parent && group.title == title);
+        let index = found.unwrap_or_else(|| {
+            self.groups.push(Group {
+                title: title.to_string(),
+                parent,
+                declared: self.commands.len(),
+            });
+            self.groups.len() - 1
+        });
+        self.group = Some(index);
+        children(self);
+        self.group = parent;
+    }
+
+    /// The text typed into the palette, inside the children of the group
+    /// the palette shows, and in the build where a command chosen there
+    /// runs. While an app reads it, the palette lists that group's
+    /// commands unfiltered.
+    pub fn palette_query(&self) -> Option<&str> {
+        let open = (self.command_palette.as_ref()).or(self.running_from.as_ref())?;
+        if open.path.is_empty() || !self.group_is(self.group, &open.path) {
+            return None;
+        }
+        self.query_read.set(true);
+        Some(&open.filter)
     }
 
     /// Opens the command palette.
@@ -91,6 +147,7 @@ impl Ui {
         self.command_palette = Some(CommandPalette {
             filter: String::new(),
             selected: 0,
+            path: Vec::new(),
             return_focus: self.route.focus,
         });
     }
@@ -101,11 +158,62 @@ impl Ui {
         self.chords = keys.into_iter().collect();
     }
 
+    /// Whether `group` is the group at `path`, given as titles from the
+    /// outermost.
+    fn group_is(&self, mut group: Option<usize>, path: &[String]) -> bool {
+        for title in path.iter().rev() {
+            let Some(index) = group else {
+                return false;
+            };
+            if self.groups[index].title != *title {
+                return false;
+            }
+            group = self.groups[index].parent;
+        }
+        group.is_none()
+    }
+
+    /// The index of the group at `path`, or `None` for the top level and
+    /// for a path this build declared no group at.
+    fn group_at(&self, path: &[String]) -> Option<usize> {
+        (0..self.groups.len()).find(|&index| self.group_is(Some(index), path))
+    }
+
+    /// What each row of the palette chooses, and its title: the groups and
+    /// commands declared in `group`, in the order they were declared, that
+    /// hold `filter` in their title in any case.
+    fn palette_rows(&self, group: Option<usize>, filter: &str) -> Vec<(Chosen, String)> {
+        let filter = if self.query_read.get() {
+            String::new()
+        } else {
+            filter.to_lowercase()
+        };
+        let holds = |title: &str| title.to_lowercase().contains(&filter);
+        let groups = (self.groups.iter())
+            .filter(|inner| inner.parent == group && holds(&inner.title))
+            .map(|inner| {
+                (
+                    (inner.declared, 0),
+                    Chosen::Open(inner.title.clone()),
+                    &inner.title,
+                )
+            });
+        let commands = (self.commands.iter().enumerate())
+            .filter(|(_, command)| command.group == group && holds(&command.title))
+            .map(|(index, command)| ((index, 1), Chosen::Run(command.id.clone()), &command.title));
+        let mut rows: Vec<_> = groups.chain(commands).collect();
+        rows.sort_by_key(|(order, _, _)| *order);
+        (rows.into_iter())
+            .map(|(_, chosen, title)| (chosen, title.clone()))
+            .collect()
+    }
+
     /// Declares una's own command, and builds the palette while it is open.
     pub(super) fn build_palette(&mut self) {
         if self.command(PALETTE_ID, PALETTE_TITLE, Some(PALETTE_CHORD)) {
             self.open_palette();
         }
+        self.running_from = None;
         let Some(mut open) = self.command_palette.take() else {
             return;
         };
@@ -120,9 +228,13 @@ impl Ui {
             self.route.focus = open.return_focus;
             return;
         }
+        while !open.path.is_empty() && self.group_at(&open.path).is_none() {
+            open.path.pop();
+        }
         let style = Style::large(&self.palette);
-        let shown = matching(&self.last.commands, &open.filter).len();
-        let rect = self.palette_rect(&style, shown.clamp(1, PALETTE_ROWS));
+        let shown = (self.palette_rows(self.group_at(&open.path), &open.filter)).len();
+        let rows = shown.clamp(1, PALETTE_ROWS);
+        let rect = self.palette_rect(&style, rows, !open.path.is_empty());
         let mut picked = Picked::default();
         self.style(style, |ui| {
             ui.layer(Layer::Modal, |ui| {
@@ -141,27 +253,48 @@ impl Ui {
                 });
             });
         });
-        if picked.run.is_some() {
-            self.route.run = picked.run;
-        } else if !picked.closed {
+        if picked.run.is_none() && !picked.closed {
             self.command_palette = Some(open);
             return;
         }
         self.route.focus = open.return_focus;
+        if picked.run.is_some() {
+            self.route.run = picked.run;
+
+            // the command runs in the next build, where the
+            // group that declared it from the query must see
+            // the same query to declare it again
+            self.running_from = Some(open);
+        }
     }
 
-    /// The palette's field and its rows, inside the palette's box with
-    /// this id.
+    /// The palette's path of groups, field and rows, inside the palette's
+    /// box with this id.
     fn palette_body(&mut self, id: Id, style: &Style, open: &mut CommandPalette) -> Picked {
         let field = Id(hash(id.0, "##filter").max(1));
         let rows_id = Id(hash(id.0, "##rows").max(1));
         self.route.focus = field;
         let moves = self.take_moves(field);
+        let mut left = None;
+        for _ in 0..self.take_backspaces(field, open.filter.is_empty()) {
+            left = open.path.pop().or(left);
+        }
+        if !open.path.is_empty() {
+            let path = tail(&open.path.join(" › "), PALETTE_COLUMNS as usize);
+            self.muted_row(style, &path);
+        }
         let signal = self.field(field, &mut open.filter, "type to search");
         if signal.changed {
             open.selected = 0;
         }
-        let rows = matching(&self.last.commands, &open.filter);
+        let rows = self.palette_rows(self.group_at(&open.path), &open.filter);
+        if let Some(title) = left {
+            let came_from = Chosen::Open(title);
+            open.selected = (rows.iter())
+                .position(|(chosen, _)| *chosen == came_from)
+                .unwrap_or(0);
+            self.scroll_to(rows_id, open.selected);
+        }
         let mut moved = false;
         for key in &moves {
             moved |= move_selection(key, &mut open.selected, rows.len());
@@ -170,15 +303,12 @@ impl Ui {
         if moved {
             self.scroll_to(rows_id, open.selected);
         }
-        let mut picked = Picked {
-            run: (rows.get(open.selected))
-                .filter(|_| signal.submitted)
-                .map(|(id, _)| id.clone()),
-            closed: signal.cancelled,
-        };
+        let mut chosen = (rows.get(open.selected))
+            .filter(|_| signal.submitted)
+            .map(|(chosen, _)| chosen.clone());
         self.rule(style, style.rule_above, style.rule_below);
         if rows.is_empty() {
-            self.no_matches(style);
+            self.muted_row(style, "no matches");
         } else {
             let hovering = pointer_moved(&self.events);
             let row_height = style.px(self, style.row);
@@ -189,13 +319,14 @@ impl Ui {
                 ..Spec::default()
             };
             self.rows(list, rows.len(), row_height, |ui, index| {
-                let (command, title) = &rows[index];
+                let (choice, title) = &rows[index];
                 let row = Row {
                     icon: None,
                     label: title,
                     destructive: false,
                     available: true,
                     selected: index == open.selected,
+                    opens: matches!(choice, Chosen::Open(_)),
                 };
                 let id = ui.id("command");
                 let signal = ui.overlay_row(style, id, &row);
@@ -203,9 +334,22 @@ impl Ui {
                     open.selected = index;
                 }
                 if signal.clicked {
-                    picked.run.get_or_insert_with(|| command.clone());
+                    chosen.get_or_insert_with(|| choice.clone());
                 }
             });
+        }
+        let mut picked = Picked {
+            run: None,
+            closed: signal.cancelled,
+        };
+        match chosen {
+            Some(Chosen::Run(id)) => picked.run = Some(id),
+            Some(Chosen::Open(title)) => {
+                open.path.push(title);
+                open.filter.clear();
+                open.selected = 0;
+            }
+            None => {}
         }
         picked
     }
@@ -227,15 +371,37 @@ impl Ui {
         moves
     }
 
-    /// The palette's box with room for `rows` rows: centred across the
-    /// window, a seventh of the way down, and no larger than the window.
-    fn palette_rect(&self, style: &Style, rows: usize) -> Rect {
+    /// The number of Backspace presses meant for the field with this id, if
+    /// it has focus, that come while it is `empty` and before anything else
+    /// typed. They are removed, so the field does not see them.
+    fn take_backspaces(&mut self, id: Id, mut empty: bool) -> usize {
+        let mut backspaces = 0;
+        if self.route.focus != id {
+            return backspaces;
+        }
+        self.route.input.retain(|typed| match typed {
+            Typed::Key(key) if empty && key.key == Key::Backspace => {
+                backspaces += 1;
+                false
+            }
+            _ => {
+                empty = false;
+                true
+            }
+        });
+        backspaces
+    }
+
+    /// The palette's box with room for `rows` rows, and for the path of
+    /// groups when `path` is true: centred across the window, a seventh of
+    /// the way down, and no larger than the window.
+    fn palette_rect(&self, style: &Style, rows: usize, path: bool) -> Rect {
         let cell = self.metrics.cell(style.face);
         let px = |length| style.px(self, length);
         let (padding, row, line) = (px(style.padding), px(style.row), self.line_of(style));
 
         let field = row + px(style.rule_above) + line + px(style.rule_below);
-        let list = rows as i32 * row;
+        let list = (rows + usize::from(path)) as i32 * row;
         let width = PALETTE_COLUMNS * cell.width + 2 * (padding + px(style.inset));
         let height = 2 * padding + field + list;
         let (width, height) = (width.min(self.window.width), height.min(self.window.height));
@@ -270,8 +436,8 @@ impl Ui {
         self.space(Length::Px(style.px(self, below)));
     }
 
-    /// "no matches", greyed, in a box one row of `style` high.
-    fn no_matches(&mut self, style: &Style) {
+    /// `text`, greyed, in a box one row of `style` high.
+    fn muted_row(&mut self, style: &Style, text: &str) {
         let cell = self.metrics.cell(style.face);
         let (inset, row) = (style.px(self, style.inset), style.px(self, style.row));
         let top = (row - cell.height) / 2;
@@ -279,7 +445,7 @@ impl Ui {
         self.leaf(Spec {
             height: Length::Px(row - top),
             pad: [inset, top, inset, 0],
-            ..row_text("no matches", style.face, Length::Fill(1), muted)
+            ..row_text(text, style.face, Length::Fill(1), muted)
         });
     }
 }
@@ -607,5 +773,205 @@ mod tests {
         // focus through the frame of the chord
         let expected = [false, true, true, true, true, false, false, true];
         assert_eq!(focused, expected);
+    }
+
+    /// The frames of `steps` over an app with a group `Panes` between two
+    /// commands, and a group `Split` inside it, with the palette opened in
+    /// the second frame, and the commands run. With `read`, the app reads
+    /// `Ui::palette_query` inside each group, and what it returned in the
+    /// last frame is returned.
+    fn grouped(
+        steps: Vec<(u64, Vec<Event>)>,
+        read: bool,
+    ) -> (Vec<Frame>, Vec<&'static str>, [Option<String>; 2]) {
+        let mut runs = Vec::new();
+        let mut queries = [None, None];
+        let mut all = vec![(0, vec![]), (1, vec![chord("ctrl+shift+p")])];
+        all.extend(steps);
+        let frames = frames(WINDOW, all, |ui| {
+            let mut run = |ui: &mut Ui, id, title, chord| {
+                if ui.command(id, title, chord) {
+                    runs.push(id);
+                }
+            };
+            run(ui, "file.open", "Open a file", Some("ctrl+o"));
+            ui.command_group("Panes", |ui| {
+                if read {
+                    queries[0] = ui.palette_query().map(str::to_string);
+                }
+                run(ui, "pane.close", "Close the pane", Some("ctrl+w"));
+                run(ui, "pane.zoom", "Zoom the pane", None);
+                ui.command_group("Split", |ui| {
+                    if read {
+                        queries[1] = ui.palette_query().map(str::to_string);
+                    }
+                    run(ui, "pane.split", "Split the pane", None);
+                });
+            });
+            run(ui, "file.save", "Save the file", None);
+        });
+        (frames, runs, queries)
+    }
+
+    #[test]
+    fn a_group_is_one_row_marked_with_an_arrow_in_the_order_it_was_declared() {
+        let (frames, _, _) = grouped(vec![], false);
+        let open = &frames[1];
+        let ys = ["Open a file", "Panes", "Save the file", "Command palette"]
+            .map(|title| open.rect_of(title).y);
+        assert!(ys.is_sorted(), "{ys:?}");
+        assert_eq!(open.rect_of("›").y, ys[1]);
+        assert!(!open.shows("Close the pane"));
+        assert!(!open.shows("Split"));
+    }
+
+    #[test]
+    fn enter_on_a_group_shows_its_commands_under_its_path_and_runs_nothing() {
+        let steps = vec![
+            (2, vec![press(Key::Down)]),
+            (3, vec![press(Key::Enter)]),
+            (4, vec![Event::Text("spl".into())]),
+            (5, vec![press(Key::Enter)]),
+        ];
+        let (frames, runs, _) = grouped(steps, false);
+        assert!(runs.is_empty());
+        let panes = &frames[3];
+        assert!(panes.shows("Panes"));
+        assert!(panes.shows("Close the pane"));
+        assert!(panes.shows("Zoom the pane"));
+        assert!(panes.shows("Split"));
+        assert!(!panes.shows("Open a file"));
+        assert!(panes.rect_of("Panes").y < panes.rect_of("type to search").y);
+        let split = &frames[5];
+        assert!(split.shows("Panes › Split"));
+        assert!(split.shows("Split the pane"));
+        assert!(!split.shows("Close the pane"));
+        assert!(split.shows("type to search"));
+    }
+
+    #[test]
+    fn backspace_on_an_empty_field_goes_up_a_group_and_selects_the_group_it_left() {
+        let steps = vec![
+            (2, vec![Event::Text("pan".into())]),
+            (3, vec![press(Key::Enter)]),
+            (4, vec![Event::Text("z".into())]),
+            (5, vec![press(Key::Backspace)]),
+            (6, vec![press(Key::Backspace)]),
+            (7, vec![press(Key::Backspace)]),
+            (8, vec![press(Key::Enter)]),
+        ];
+        let (frames, runs, _) = grouped(steps, false);
+        assert!(frames[4].shows("Zoom the pane"));
+        assert!(!frames[4].shows("Close the pane"));
+        assert!(frames[5].shows("Close the pane"));
+        assert!(frames[5].shows("Panes"));
+        assert!(frames[6].shows("Open a file"));
+        assert!(!frames[6].shows("Close the pane"));
+
+        // a Backspace at the top level leaves the palette open
+        assert!(frames[7].shows("Open a file"));
+        assert!(frames[8].shows("Close the pane"));
+        assert!(runs.is_empty());
+    }
+
+    #[test]
+    fn a_command_in_a_group_runs_from_the_palette_and_by_its_chord_with_the_group_closed() {
+        let steps = vec![
+            (2, vec![Event::Text("panes".into())]),
+            (3, vec![press(Key::Enter)]),
+            (4, vec![press(Key::Enter)]),
+            (5, vec![chord("ctrl+w")]),
+        ];
+        let (frames, runs, _) = grouped(steps, false);
+        assert_eq!(runs, ["pane.close", "pane.close"]);
+        assert!(!frames[4].shows("Close the pane"));
+    }
+
+    #[test]
+    fn the_filter_keeps_only_the_titles_of_the_level_the_palette_shows() {
+        let (frames, _, _) = grouped(vec![(2, vec![Event::Text("pane".into())])], false);
+        assert!(frames[2].shows("Panes"));
+        assert!(!frames[2].shows("Close the pane"));
+        assert!(!frames[2].shows("Split the pane"));
+    }
+
+    #[test]
+    fn the_palette_query_is_the_typed_text_inside_the_open_group_alone() {
+        let steps = vec![
+            (2, vec![Event::Text("panes".into())]),
+            (3, vec![press(Key::Enter)]),
+            (4, vec![Event::Text("zzz".into())]),
+        ];
+        let (frames, _, queries) = grouped(steps, true);
+        assert_eq!(queries, [Some("zzz".to_string()), None]);
+
+        // an app that reads the query lists its own matches, so the
+        // palette lists every command of the group
+        assert!(frames[4].shows("Close the pane"));
+        assert!(!frames[4].shows("no matches"));
+        let (_, _, queries) = grouped(vec![(2, vec![Event::Text("panes".into())])], true);
+        assert_eq!(queries, [None, None]);
+    }
+
+    #[test]
+    fn two_groups_with_one_title_in_one_group_are_one_row() {
+        let steps = vec![(2, vec![press(Key::Enter)])];
+        let mut all = vec![(0, vec![]), (1, vec![chord("ctrl+shift+p")])];
+        all.extend(steps);
+        let frames = frames(WINDOW, all, |ui| {
+            ui.command_group("Panes", |ui| {
+                ui.command("pane.close", "Close the pane", None);
+            });
+            ui.command_group("Panes", |ui| {
+                ui.command("pane.zoom", "Zoom the pane", None);
+            });
+        });
+        assert_eq!(frames[1].rects_of("Panes").len(), 1);
+        assert!(frames[2].shows("Close the pane"));
+        assert!(frames[2].shows("Zoom the pane"));
+    }
+
+    #[test]
+    fn a_group_that_stops_being_declared_closes_back_to_the_level_above() {
+        let steps = vec![(2, vec![press(Key::Enter)]), (3, vec![]), (4, vec![])];
+        let mut all = vec![(0, vec![]), (1, vec![chord("ctrl+shift+p")])];
+        all.extend(steps);
+        let frames = frames(WINDOW, all, |ui| {
+            if ui.now_ms() < 3 {
+                ui.command_group("Panes", |ui| {
+                    ui.command("pane.close", "Close the pane", None);
+                });
+            }
+            ui.command("file.open", "Open a file", None);
+        });
+        assert!(frames[2].shows("Close the pane"));
+        assert!(frames[4].shows("Open a file"));
+        assert!(!frames[4].shows("Panes"));
+    }
+
+    #[test]
+    fn a_command_declared_from_the_query_runs_when_it_is_chosen() {
+        let mut runs = Vec::new();
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![chord("ctrl+shift+p")]),
+            (2, vec![press(Key::Enter)]),
+            (3, vec![Event::Text("src".into())]),
+            (4, vec![press(Key::Enter)]),
+            (5, vec![]),
+        ];
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.command_group("Open a folder", |ui| {
+                let Some(query) = ui.palette_query().map(str::to_string) else {
+                    return;
+                };
+                if ui.command("folder.open", &format!("Open {query}"), None) {
+                    runs.push(query);
+                }
+            });
+        });
+        assert!(frames[3].shows("Open src"));
+        assert_eq!(runs, ["src"]);
+        assert!(!frames[4].shows("Open src"));
     }
 }

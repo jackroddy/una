@@ -36,7 +36,7 @@ mod widgets;
 
 pub use bar::Span;
 pub use chrome::{PanePart, PanesSignal};
-use command::{Command, CommandPalette};
+use command::{Command, CommandPalette, Group};
 pub use field::FieldSignal;
 pub use overlay::{Answer, Choice, MenuEntry, MenuSignal};
 use route::{Route, Typed};
@@ -547,6 +547,15 @@ pub struct Ui {
     /// The commands this build has declared.
     commands: Vec<Command>,
 
+    /// The command groups this build has declared.
+    groups: Vec<Group>,
+
+    /// The index in `groups` of the group being built.
+    group: Option<usize>,
+
+    /// The build read `Ui::palette_query` inside the group the palette shows.
+    query_read: Cell<bool>,
+
     /// The boxes this build has called `Ui::take_keys` for.
     key_takers: HashSet<Id>,
 
@@ -556,6 +565,9 @@ pub struct Ui {
     /// The id of the command that runs in this build.
     running: Option<String>,
     command_palette: Option<CommandPalette>,
+
+    /// The palette that ran `running`, for `Ui::palette_query` to read.
+    running_from: Option<CommandPalette>,
     images: Images,
 
     /// The app's waker, which a folder's worker thread wakes the window
@@ -613,10 +625,14 @@ impl Ui {
             pane_modifier: None,
             menu: None,
             commands: Vec::new(),
+            groups: Vec::new(),
+            group: None,
+            query_read: Cell::new(false),
             key_takers: HashSet::new(),
             chords: HashMap::new(),
             running: None,
             command_palette: None,
+            running_from: None,
             images: Images::default(),
             waker: None,
             picker_memory: None,
@@ -674,6 +690,9 @@ impl Ui {
         self.asked_close.set(false);
         self.running = self.route.run.take();
         self.commands.clear();
+        self.groups.clear();
+        self.group = None;
+        self.query_read.set(false);
         self.key_takers.clear();
         self.route.take(&self.events, &self.last);
         self.boxes.clear();

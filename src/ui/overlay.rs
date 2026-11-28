@@ -122,6 +122,9 @@ pub(super) struct Row<'a> {
     pub destructive: bool,
     pub available: bool,
     pub selected: bool,
+
+    /// The row opens further rows, and shows `›` at its end.
+    pub opens: bool,
 }
 
 /// The fill, text colour and icon colour of `row`.
@@ -299,6 +302,7 @@ impl Ui {
                         destructive: entry.destructive || armed,
                         available: entry.available,
                         selected: index == menu.selected,
+                        opens: false,
                     };
                     let id = ui.id("entry");
                     let signal = ui.overlay_row(&style, id, &row);
@@ -581,6 +585,7 @@ impl Ui {
                             destructive: choice.destructive,
                             available: armed,
                             selected: index == asking.selected,
+                            opens: false,
                         };
                         ui.keyed(index, |ui| {
                             let id = ui.id("choice");
@@ -806,6 +811,9 @@ impl Ui {
                     ui.leaf(row_text(glyph, Face::Icon, width, icon));
                 }
                 ui.leaf(row_text(row.label, face, Length::Fill(1), text));
+                if row.opens {
+                    ui.leaf(row_text("›", face, Length::Cells(1), text));
+                }
             });
         });
         signal

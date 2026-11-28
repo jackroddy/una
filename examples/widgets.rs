@@ -2,6 +2,8 @@ use una::{Answer, Choice, Length, MenuEntry, Point, Style};
 
 const ROWS: usize = 100_000;
 
+const COLOURS: [&str; 4] = ["red", "green", "blue", "a long colour name"];
+
 fn main() {
     let app = una::App::new("widgets").unwrap();
     let mut clicks = 0;
@@ -24,12 +26,27 @@ fn main() {
         if ui.command("view.wrap", "Toggle wrap", Some("alt+w")) {
             wrap = !wrap;
         }
-        if ui.command("name.clear", "Clear the name", None) {
-            name.clear();
-        }
         if ui.command("app.quit", "Ask to quit", Some("ctrl+q")) {
             asking = true;
         }
+        ui.command_group("Colour", |ui| {
+            for (index, title) in COLOURS.iter().enumerate() {
+                if ui.command(&format!("colour.{index}"), title, None) {
+                    colour = index;
+                }
+            }
+        });
+        ui.command_group("Name", |ui| {
+            if ui.command("name.clear", "Clear the name", None) {
+                name.clear();
+            }
+            if let Some(query) = ui.palette_query().map(str::to_string)
+                && !query.is_empty()
+                && ui.command("name.set", &format!("Name it {query}"), None)
+            {
+                name = query;
+            }
+        });
         ui.column(|ui| {
             ui.row(|ui| {
                 ui.label("Every widget of una");
@@ -89,7 +106,6 @@ fn main() {
                 MenuEntry::new("Copy"),
                 MenuEntry::new("Paste"),
             ];
-            let colours = ["red", "green", "blue", "a long colour name"];
             ui.row(|ui| {
                 let file_menu = ui.menu_button("File", &file);
                 if let Some(index) = file_menu.ran {
@@ -113,7 +129,7 @@ fn main() {
                 }
                 ui.space(Length::Cells(1));
                 let id = ui.id("colour");
-                let dropdown = ui.dropdown(id, &colours, &mut colour);
+                let dropdown = ui.dropdown(id, &COLOURS, &mut colour);
                 ui.tooltip(dropdown, "Picks a colour");
                 ui.space(Length::Cells(1));
                 if ui.button("Quit…").clicked {
@@ -121,7 +137,7 @@ fn main() {
                 }
             });
             ui.label(&ran);
-            ui.label(&format!("{}, {answered}", colours[colour]));
+            ui.label(&format!("{}, {answered}", COLOURS[colour]));
             if asking {
                 let choices = [
                     Choice {
