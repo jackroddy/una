@@ -9,6 +9,8 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-28
+
 ### Added
 
 - `App`, which opens one Wayland window, loads the settings, theme and fonts, and runs the app's closure on a `Ui` each frame. It draws only when asked and when the compositor is ready, and follows changes to the theme and settings files. `Waker` asks for a frame from any thread. `App` builds frames for a window the compositor hides. When a wake, a timer, input or a close request asks for a frame and the last frame callback has been out for 100 milliseconds, `App` runs the app's closure and acts on its requests, `close` and `wake_at` among them. It paints nothing until the callback arrives, and then builds the frame again and paints it. When an app asks for another frame at once, `App` waits for the callback to build it.
@@ -89,5 +91,6 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 - The crate, with no functionality yet.
 
-[Unreleased]: https://github.com/jackroddy/una/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jackroddy/una/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jackroddy/una/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jackroddy/una/releases/tag/v0.1.0
