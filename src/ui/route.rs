@@ -273,7 +273,8 @@ impl Route {
         let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.logo;
         let focused = self.focused(tree);
         let terminal = focused.is_some_and(|node| node.terminal);
-        if key.key == Key::Tab && plain && !terminal {
+        let takes_tab = focused.is_some_and(|node| tree.tab_takers.contains(&node.id));
+        if key.key == Key::Tab && plain && !terminal && !takes_tab {
             self.tab(key.mods.shift, tree);
             return;
         }

@@ -30,7 +30,7 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    fn at(caret: usize) -> Selection {
+    pub(super) fn at(caret: usize) -> Selection {
         Selection {
             anchor: caret,
             caret,

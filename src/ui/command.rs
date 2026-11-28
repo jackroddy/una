@@ -1,3 +1,4 @@
+use super::field::{FieldState, Selection};
 use super::overlay::{Row, SCRIM, move_selection, pointer_moved, row_text};
 use super::route::Typed;
 use super::{Id, Layer, Length, Look, Spec, Style, Ui, hash};
@@ -24,6 +25,9 @@ pub(super) struct Command {
 
     /// The index in `Ui::groups` of the group it was declared in.
     pub group: Option<usize>,
+
+    /// The number of palette rows declared before it.
+    pub declared: usize,
 }
 
 /// A command group one build declared.
@@ -33,11 +37,21 @@ pub(super) struct Group {
     /// The index in `Ui::groups` of the group it was declared in.
     parent: Option<usize>,
 
-    /// The number of commands declared before it.
-    //
-    // the palette lists a level's groups and commands in the
-    // order they were declared, by comparing this with each
-    // command's index
+    /// The number of palette rows declared before it.
+    declared: usize,
+}
+
+/// A completion one build declared.
+pub(super) struct Completion {
+    title: String,
+
+    /// The text it puts in the palette's field.
+    query: String,
+
+    /// The index in `Ui::groups` of the group it was declared in.
+    group: Option<usize>,
+
+    /// The number of palette rows declared before it.
     declared: usize,
 }
 
@@ -49,6 +63,9 @@ enum Chosen {
 
     /// Opens the group with this title.
     Open(String),
+
+    /// Puts this text in the field.
+    Complete(String),
 }
 
 /// What a build of the palette picked.
@@ -102,6 +119,7 @@ impl Ui {
             title: title.to_string(),
             chord,
             group: self.group,
+            declared: self.declared(),
         });
         self.running.as_deref() == Some(id)
     }
@@ -117,13 +135,25 @@ impl Ui {
             self.groups.push(Group {
                 title: title.to_string(),
                 parent,
-                declared: self.commands.len(),
+                declared: self.declared(),
             });
             self.groups.len() - 1
         });
         self.group = Some(index);
         children(self);
         self.group = parent;
+    }
+
+    /// Declares a row of the palette with `title` that puts `query` in the
+    /// palette's field, with the caret at its end, and keeps the palette
+    /// open. Choosing the row does it, and so does Tab while it is selected.
+    pub fn completion(&mut self, title: &str, query: &str) {
+        self.completions.push(Completion {
+            title: title.to_string(),
+            query: query.to_string(),
+            group: self.group,
+            declared: self.declared(),
+        });
     }
 
     /// The text typed into the palette, inside the children of the group
@@ -150,6 +180,12 @@ impl Ui {
             path: Vec::new(),
             return_focus: self.route.focus,
         });
+    }
+
+    /// The number of commands, groups and completions this build has
+    /// declared.
+    fn declared(&self) -> usize {
+        self.commands.len() + self.groups.len() + self.completions.len()
     }
 
     /// The chords the settings give to commands, by id. `None` unbinds the
@@ -179,9 +215,9 @@ impl Ui {
         (0..self.groups.len()).find(|&index| self.group_is(Some(index), path))
     }
 
-    /// What each row of the palette chooses, and its title: the groups and
-    /// commands declared in `group`, in the order they were declared, that
-    /// hold `filter` in their title in any case.
+    /// What each row of the palette chooses, and its title: the groups,
+    /// commands and completions declared in `group`, in the order they were
+    /// declared, that hold `filter` in their title in any case.
     fn palette_rows(&self, group: Option<usize>, filter: &str) -> Vec<(Chosen, String)> {
         let filter = if self.query_read.get() {
             String::new()
@@ -193,16 +229,28 @@ impl Ui {
             .filter(|inner| inner.parent == group && holds(&inner.title))
             .map(|inner| {
                 (
-                    (inner.declared, 0),
+                    inner.declared,
                     Chosen::Open(inner.title.clone()),
                     &inner.title,
                 )
             });
-        let commands = (self.commands.iter().enumerate())
-            .filter(|(_, command)| command.group == group && holds(&command.title))
-            .map(|(index, command)| ((index, 1), Chosen::Run(command.id.clone()), &command.title));
-        let mut rows: Vec<_> = groups.chain(commands).collect();
-        rows.sort_by_key(|(order, _, _)| *order);
+        let commands = (self.commands.iter())
+            .filter(|command| command.group == group && holds(&command.title))
+            .map(|command| {
+                (
+                    command.declared,
+                    Chosen::Run(command.id.clone()),
+                    &command.title,
+                )
+            });
+        let completions = (self.completions.iter())
+            .filter(|completion| completion.group == group && holds(&completion.title))
+            .map(|completion| {
+                let chosen = Chosen::Complete(completion.query.clone());
+                (completion.declared, chosen, &completion.title)
+            });
+        let mut rows: Vec<_> = groups.chain(commands).chain(completions).collect();
+        rows.sort_by_key(|(declared, _, _)| *declared);
         (rows.into_iter())
             .map(|(_, chosen, title)| (chosen, title.clone()))
             .collect()
@@ -275,6 +323,7 @@ impl Ui {
         let rows_id = Id(hash(id.0, "##rows").max(1));
         self.route.focus = field;
         let moves = self.take_moves(field);
+        let tabbed = self.take_tabs(field);
         let mut left = None;
         for _ in 0..self.take_backspaces(field, open.filter.is_empty()) {
             left = open.path.pop().or(left);
@@ -304,7 +353,9 @@ impl Ui {
             self.scroll_to(rows_id, open.selected);
         }
         let mut chosen = (rows.get(open.selected))
-            .filter(|_| signal.submitted)
+            .filter(|(chosen, _)| {
+                signal.submitted || (tabbed && matches!(chosen, Chosen::Complete(_)))
+            })
             .map(|(chosen, _)| chosen.clone());
         self.rule(style, style.rule_above, style.rule_below);
         if rows.is_empty() {
@@ -349,6 +400,13 @@ impl Ui {
                 open.filter.clear();
                 open.selected = 0;
             }
+            Some(Chosen::Complete(query)) => {
+                let state = self.state::<FieldState>(field);
+                let selection = Selection::at(query.len());
+                self.set_state(field, FieldState { selection, ..state });
+                open.filter = query;
+                open.selected = 0;
+            }
             None => {}
         }
         picked
@@ -369,6 +427,25 @@ impl Ui {
             _ => true,
         });
         moves
+    }
+
+    /// Whether Tab was pressed without Shift on the box with this id, if it
+    /// has focus. Tab goes to the box in place of moving focus, and the
+    /// presses are removed.
+    fn take_tabs(&mut self, id: Id) -> bool {
+        self.tab_takers.insert(id);
+        let mut tabbed = false;
+        if self.route.focus != id {
+            return tabbed;
+        }
+        self.route.input.retain(|typed| match typed {
+            Typed::Key(key) if key.key == Key::Tab => {
+                tabbed |= !key.mods.shift;
+                false
+            }
+            _ => true,
+        });
+        tabbed
     }
 
     /// The number of Backspace presses meant for the field with this id, if
@@ -973,5 +1050,75 @@ mod tests {
         assert!(frames[3].shows("Open src"));
         assert_eq!(runs, ["src"]);
         assert!(!frames[4].shows("Open src"));
+    }
+
+    /// The frames of `steps` over an app with a group `Folders` that
+    /// declares the folder of the typed text and completes it to each of
+    /// two folders, with the palette opened in the second frame and the
+    /// group opened in the third, and the queries the app read.
+    fn folders(steps: Vec<(u64, Vec<Event>)>) -> (Vec<Frame>, Vec<String>) {
+        let mut queries = Vec::new();
+        let mut all = vec![
+            (0, vec![]),
+            (1, vec![chord("ctrl+shift+p")]),
+            (2, vec![press(Key::Enter)]),
+        ];
+        all.extend(steps);
+        let frames = frames(WINDOW, all, |ui| {
+            ui.command_group("Folders", |ui| {
+                let Some(query) = ui.palette_query().map(str::to_string) else {
+                    return;
+                };
+                ui.command("folder.open", &format!("Open {query}"), None);
+                for name in ["src", "docs"] {
+                    ui.completion(name, &format!("{query}{name}/"));
+                }
+                queries.push(query);
+            });
+        });
+        (frames, queries)
+    }
+
+    #[test]
+    fn tab_on_a_completion_puts_its_text_in_the_field_and_keeps_the_palette_open() {
+        let steps = vec![
+            (3, vec![Event::Text("~/".into())]),
+            (4, vec![press(Key::Down)]),
+            (5, vec![press(Key::Tab)]),
+            (6, vec![Event::Text("x".into())]),
+        ];
+        let (frames, queries) = folders(steps);
+        assert!(frames[3].shows("Open ~/"));
+        assert!(frames[5].shows("Open ~/src/"));
+        assert!(frames[5].shows("~/src/"));
+
+        // the caret is at the end of the completed text
+        assert_eq!(queries.last().unwrap(), "~/src/x");
+    }
+
+    #[test]
+    fn enter_on_a_completion_puts_its_text_in_the_field_and_runs_nothing() {
+        let steps = vec![
+            (3, vec![press(Key::Down), press(Key::Down)]),
+            (4, vec![press(Key::Enter)]),
+        ];
+        let (frames, queries) = folders(steps);
+        assert!(frames[4].shows("Open docs/"));
+        assert_eq!(queries.last().unwrap(), "docs/");
+    }
+
+    #[test]
+    fn tab_on_a_command_does_nothing() {
+        let (frames, queries) = folders(vec![(3, vec![press(Key::Tab)])]);
+        assert!(frames[3].shows("Open "));
+        assert!(frames[3].shows("src"));
+        assert_eq!(queries.last().unwrap(), "");
+    }
+
+    #[test]
+    fn completions_are_listed_among_the_commands_in_the_order_they_were_declared() {
+        let (frames, _) = folders(vec![]);
+        let ys = ["Open ", "src", "docs"].map(|title| frames[2].rect_of(title).y);
+        assert!(ys.is_sorted(), "{ys:?}");
     }
 }

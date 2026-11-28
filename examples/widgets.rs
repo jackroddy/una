@@ -4,6 +4,8 @@ const ROWS: usize = 100_000;
 
 const COLOURS: [&str; 4] = ["red", "green", "blue", "a long colour name"];
 
+const NAMES: [&str; 4] = ["Ada", "Alan", "Grace", "Margaret"];
+
 fn main() {
     let app = una::App::new("widgets").unwrap();
     let mut clicks = 0;
@@ -40,11 +42,17 @@ fn main() {
             if ui.command("name.clear", "Clear the name", None) {
                 name.clear();
             }
-            if let Some(query) = ui.palette_query().map(str::to_string)
-                && !query.is_empty()
-                && ui.command("name.set", &format!("Name it {query}"), None)
-            {
-                name = query;
+            let Some(query) = ui.palette_query().map(str::to_string) else {
+                return;
+            };
+            if !query.is_empty() && ui.command("name.set", &format!("Name it {query}"), None) {
+                name = query.clone();
+            }
+            let typed = query.to_lowercase();
+            for known in NAMES {
+                if known != query && known.to_lowercase().starts_with(&typed) {
+                    ui.completion(known, known);
+                }
             }
         });
         ui.column(|ui| {

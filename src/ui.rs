@@ -36,7 +36,7 @@ mod widgets;
 
 pub use bar::Span;
 pub use chrome::{PanePart, PanesSignal};
-use command::{Command, CommandPalette, Group};
+use command::{Command, CommandPalette, Completion, Group};
 pub use field::FieldSignal;
 pub use overlay::{Answer, Choice, MenuEntry, MenuSignal};
 use route::{Route, Typed};
@@ -417,6 +417,9 @@ struct Tree {
 
     /// The boxes the build called `Ui::take_keys` for.
     key_takers: HashSet<Id>,
+
+    /// The boxes that take Tab in place of moving focus.
+    tab_takers: HashSet<Id>,
 }
 
 impl Tree {
@@ -553,6 +556,9 @@ pub struct Ui {
     /// The command groups this build has declared.
     groups: Vec<Group>,
 
+    /// The completions this build has declared.
+    completions: Vec<Completion>,
+
     /// The index in `groups` of the group being built.
     group: Option<usize>,
 
@@ -561,6 +567,9 @@ pub struct Ui {
 
     /// The boxes this build has called `Ui::take_keys` for.
     key_takers: HashSet<Id>,
+
+    /// The boxes this build has taken Tab for.
+    tab_takers: HashSet<Id>,
 
     /// Each `text` view of this build, with the width of its cell and
     /// what `Ui::text_columns` gave for it during the build.
@@ -633,9 +642,11 @@ impl Ui {
             menu: None,
             commands: Vec::new(),
             groups: Vec::new(),
+            completions: Vec::new(),
             group: None,
             query_read: Cell::new(false),
             key_takers: HashSet::new(),
+            tab_takers: HashSet::new(),
             text_widths: Vec::new(),
             chords: HashMap::new(),
             running: None,
@@ -700,9 +711,11 @@ impl Ui {
         self.running = self.route.run.take();
         self.commands.clear();
         self.groups.clear();
+        self.completions.clear();
         self.group = None;
         self.query_read.set(false);
         self.key_takers.clear();
+        self.tab_takers.clear();
         self.text_widths.clear();
         self.route.take(&self.events, &self.last);
         self.boxes.clear();
@@ -742,6 +755,7 @@ impl Ui {
             roots: self.roots,
             commands: std::mem::take(&mut self.commands),
             key_takers: std::mem::take(&mut self.key_takers),
+            tab_takers: std::mem::take(&mut self.tab_takers),
         };
         let builds = self.builds;
         self.menu.take_if(|menu| menu.built != builds);
