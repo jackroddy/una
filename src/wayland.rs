@@ -97,6 +97,9 @@ pub(crate) struct Window {
 
     /// The scale in 120ths.
     scale: u32,
+
+    /// The outputs the window shows on, in the order it entered them.
+    entered: Vec<WlOutput>,
     pacing: Pacing,
 
     /// The events not yet taken by a frame.
@@ -182,6 +185,7 @@ impl Window {
             fractional_scale,
             size: FIRST_SIZE,
             scale: ONE,
+            entered: Vec::new(),
             pacing: Pacing::default(),
             events: Vec::new(),
             keyboard: None,
@@ -276,6 +280,18 @@ impl Window {
     /// The scale in 120ths.
     pub(crate) fn scale(&self) -> u32 {
         self.scale
+    }
+
+    /// The highest refresh rate in millihertz of the outputs the window
+    /// shows on.
+    pub(crate) fn refresh_millihertz(&self) -> Option<u32> {
+        self.entered
+            .iter()
+            .filter_map(|output| self.outputs.info(output))
+            .filter_map(|info| info.modes.into_iter().find(|mode| mode.current))
+            .filter_map(|mode| u32::try_from(mode.refresh_rate).ok())
+            .filter(|&refresh| refresh > 0)
+            .max()
     }
 
     /// Hands the GL functions to their new owner.
@@ -841,18 +857,26 @@ impl CompositorHandler for Window {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
-        _: &WlOutput,
+        surface: &WlSurface,
+        output: &WlOutput,
     ) {
+        if surface == self.window.wl_surface() && !self.entered.contains(output) {
+            self.entered.push(output.clone());
+            self.request_frame();
+        }
     }
 
     fn surface_leave(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
-        _: &WlOutput,
+        surface: &WlSurface,
+        output: &WlOutput,
     ) {
+        if surface == self.window.wl_surface() {
+            self.entered.retain(|entered| entered != output);
+            self.request_frame();
+        }
     }
 }
 
@@ -884,9 +908,15 @@ impl OutputHandler for Window {
 
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
 
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
+        if self.entered.contains(&output) {
+            self.request_frame();
+        }
+    }
 
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
+        self.entered.retain(|entered| *entered != output);
+    }
 }
 
 impl ProvidesRegistryState for Window {

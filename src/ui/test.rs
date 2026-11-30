@@ -117,6 +117,7 @@ pub fn frames_sized(
             scale: 120,
             metrics: metrics(),
             now_ms,
+            refresh_millihertz: None,
             events,
             clipboard: clipboard.clone(),
             clipboard_types: clipboard_types.clone(),

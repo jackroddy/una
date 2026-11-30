@@ -260,6 +260,9 @@ pub struct FrameInput {
 
     /// Milliseconds since the app started.
     pub now_ms: u64,
+
+    /// The refresh rate of the output the window shows on, in millihertz.
+    pub refresh_millihertz: Option<u32>,
     pub events: Vec<Event>,
 
     /// The clipboard's text, as una last read it.
@@ -591,6 +594,7 @@ pub struct Ui {
     scale: u32,
     metrics: Metrics,
     now_ms: u64,
+    refresh_millihertz: Option<u32>,
     events: Vec<Event>,
     clipboard: Option<String>,
     clipboard_types: Vec<String>,
@@ -709,6 +713,7 @@ impl Ui {
                 large_cell: none,
             },
             now_ms: 0,
+            refresh_millihertz: None,
             events: Vec::new(),
             clipboard: None,
             clipboard_types: Vec::new(),
@@ -771,6 +776,7 @@ impl Ui {
                 scale,
                 metrics,
                 now_ms,
+                refresh_millihertz: ui.refresh_millihertz,
                 events: Vec::new(),
                 clipboard: ui.clipboard.take(),
                 clipboard_types: std::mem::take(&mut ui.clipboard_types),
@@ -798,6 +804,7 @@ impl Ui {
         self.scale = input.scale;
         self.metrics = input.metrics;
         self.now_ms = input.now_ms;
+        self.refresh_millihertz = input.refresh_millihertz;
         self.events = input.events;
         self.clipboard = input.clipboard;
         self.clipboard_types = input.clipboard_types;
@@ -1151,6 +1158,12 @@ impl Ui {
         self.now_ms
     }
 
+    /// The refresh rate in millihertz of the output the window shows on,
+    /// or `None` until the compositor says which output that is.
+    pub fn refresh_millihertz(&self) -> Option<u32> {
+        self.refresh_millihertz
+    }
+
     /// Holds an image of `width` by `height` pixels, from straight-alpha
     /// RGBA bytes, until the last clone of the `Image` drops.
     ///
@@ -1470,6 +1483,7 @@ mod tests {
                 scale,
                 metrics: test::metrics(),
                 now_ms: 0,
+                refresh_millihertz: None,
                 events: Vec::new(),
                 clipboard: None,
                 clipboard_types: Vec::new(),

@@ -189,6 +189,7 @@ impl App {
                 scale: self.window.scale(),
                 metrics: metrics(self.ui.fonts()),
                 now_ms: now,
+                refresh_millihertz: self.window.refresh_millihertz(),
                 events: self.window.take_events(),
                 clipboard: self.window.selection_text(CLIPBOARD),
                 clipboard_types: self.window.selection_types(CLIPBOARD),

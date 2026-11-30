@@ -11,6 +11,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 ### Added
 
+- `Ui::refresh_millihertz`, the refresh rate in millihertz of the output the window shows on, or `None` until the compositor says which output that is. On several outputs it is the highest of their rates. una builds a frame when the window enters or leaves an output or that output changes.
 - `SettingsLayer`, what one settings file sets, with `None` for each key the file leaves out. `SettingsLayer::parse` reads one from a file's text and path, and fails with `SettingsError` only when the text is not TOML. A relative `theme` starts in that file's directory. `Settings::merge` lays a layer over settings, and merges `keys` and `colors` per key. `App::settings_layer` lays an app's own layer over una's settings, and una lays it again after every reload of `una.toml`. `Ui::set_settings_layer` replaces that layer from a frame through `Requests::settings_layer`, for an app that watches its own file.
 - `Ui::table`, a list of rows under a header of column titles. Each `Column` has a title and a width of `Length::Cells` or `Length::Fill`. una leaves one cell between columns. Text that does not fit its column ends in an ellipsis. The table takes its height as `Ui::list` does, counted below the header. It builds only the rows in view. Its keys, clicks and wheel work as in `Ui::list`. `examples/table.rs` shows a table of 100,000 rows.
 - `Ui::text`, a view of lines of styled text that scrolls by rows. A `Line` holds `Run`s, and each run has its text, a colour, bold, underline and an optional fill behind its cells. The view takes its height as `Ui::list` does, one row to a line, and builds only the lines in view. A click gives the view focus. While it has focus, Up and Down scroll it one line, Page Up and Page Down scroll it a page, and Home and End go to the first and last lines. una neither wraps the lines nor parses markdown. `Ui::text_columns` returns the width in cells that the app wraps to. una builds a frame again when that width changes, so the app wraps to the new width in the same frame. `examples/markdown.rs` shows the README rendered through the `cmr` crate.
@@ -41,6 +42,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 - `Cursor` has a variant for each of the 34 shapes the cursor-shape protocol names, such as `Crosshair`, `Wait` and `ZoomIn`. When the compositor does not offer `wp_cursor_shape_v1`, una looks each one up in the cursor theme by its name.
 - `Requests::cursor` is an `Option<Option<Cursor>>`, and `Some(None)` hides the pointer.
 - `FrameInput` has `clipboard_types` and `primary_types`. `Requests` has `offer_clipboard`, `receive_clipboard`, `offer_primary` and `receive_primary`, and no longer derives `Clone` or `PartialEq`. `Requests::clipboard` and `Requests::primary` hold the text of the offer that `Ui::set_clipboard` or `Ui::set_primary` made, and una reads them only along with that offer.
+- `FrameInput` has `refresh_millihertz`, which carries `Ui::refresh_millihertz` into a frame.
 
 ### Removed
 

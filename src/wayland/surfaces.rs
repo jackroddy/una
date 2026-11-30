@@ -486,6 +486,7 @@ mod tests {
             scale: 120,
             metrics: crate::ui::test::metrics(),
             now_ms,
+            refresh_millihertz: None,
             events: Vec::new(),
             clipboard: None,
             clipboard_types: Vec::new(),
