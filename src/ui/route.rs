@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use super::{Id, Layer, Node, Pinch, Signal, Tree};
 use crate::grid::Rect;
-use crate::input::{Button, Chord, Cursor, Event, Key, KeyEvent, Mods};
+use crate::input::{Button, Chord, Cursor, Event, Key, KeyEvent, KeyRepeat, Locks, Mods};
 
 const DOUBLE_CLICK_MS: u32 = 400;
 const DOUBLE_CLICK_PX: f64 = 4.0;
@@ -58,6 +58,15 @@ pub(super) struct Route {
     last_click: Option<Click>,
     pub focus: Id,
     pub mods: Mods,
+    pub locks: Locks,
+    pub repeat: Option<KeyRepeat>,
+
+    /// The raw codes of the keys held, in the order they went down.
+    pub held: Vec<u32>,
+
+    /// The raw codes of the keys whose press ran a command or moved
+    /// focus, so their release reaches no box.
+    swallowed: Vec<u32>,
     pub composing: String,
     hits: HashMap<Id, Hits>,
 
@@ -117,7 +126,7 @@ impl Tree {
             .filter(|node| node.layer <= top)
             .find(|node| {
                 // a layer root is the whole window and stops nothing
-                let blocks = node.layer >= Layer::Popup && node.parent.is_some();
+                let blocks = node.stops || (node.layer >= Layer::Popup && node.parent.is_some());
                 (picked(node) || blocks)
                     && self.takes_input(node)
                     && node.visible.contains(at.0, at.1)
@@ -179,7 +188,10 @@ impl Route {
         self.dropped = None;
         for event in events {
             match event {
-                Event::Key(key) => self.key(key, tree),
+                Event::Key(key) => {
+                    self.hold(key);
+                    self.key(key, tree);
+                }
                 Event::Text(text) => {
                     if self.focused(tree).is_some() {
                         self.input.push(Typed::Text(text.clone()));
@@ -196,7 +208,9 @@ impl Route {
                     self.move_to(*at);
                     self.button(*button, *pressed, *at, *time_ms, tree);
                 }
-                Event::Scroll { at, rows, columns } => {
+                Event::Scroll {
+                    at, rows, columns, ..
+                } => {
                     self.move_to(*at);
                     let target = tree.hit(*at, |node| node.scroll);
                     if target != Id::NONE {
@@ -219,7 +233,14 @@ impl Route {
                 }
                 Event::PointerLeft => self.pointer = None,
                 Event::Mods(mods) => self.mods = *mods,
-                Event::Focus(false) => self.mods = Mods::default(),
+                Event::KeysHeld(codes) => self.held.clone_from(codes),
+                Event::Locks(locks) => self.locks = *locks,
+                Event::KeyRepeat(repeat) => self.repeat = *repeat,
+                Event::Focus(false) => {
+                    self.mods = Mods::default();
+                    self.held.clear();
+                    self.swallowed.clear();
+                }
                 Event::Focus(true) => {}
                 Event::CloseRequested => self.close = true,
                 Event::DragEntered { paths } => self.drag = Some(Box::new(paths.clone())),
@@ -320,20 +341,41 @@ impl Route {
         (tree.find(self.focus)).filter(|node| tree.takes_input(node))
     }
 
+    /// Adds a pressed key to `held`, or takes a released one out.
+    fn hold(&mut self, key: &KeyEvent) {
+        let at = self.held.iter().position(|&code| code == key.code);
+        match (key.pressed, at) {
+            (true, None) => self.held.push(key.code),
+            (false, Some(at)) => _ = self.held.remove(at),
+            _ => {}
+        }
+    }
+
     fn key(&mut self, key: &KeyEvent, tree: &Tree) {
+        let focused = self.focused(tree);
+        let raw = focused.is_some_and(|node| node.raw);
         if !key.pressed {
+            if let Some(at) = self.swallowed.iter().position(|&code| code == key.code) {
+                self.swallowed.swap_remove(at);
+            } else if raw {
+                self.input.push(Typed::Key(key.clone()));
+            }
             return;
         }
         let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.logo;
-        let focused = self.focused(tree);
         let terminal = focused.is_some_and(|node| node.terminal);
         let takes_tab = focused.is_some_and(|node| tree.tab_takers.contains(&node.id));
-        if key.key == Key::Tab && plain && !terminal && !takes_tab {
+        if key.key == Key::Tab && plain && !terminal && !takes_tab && !raw {
             self.tab(key.mods.shift, tree);
+            self.swallow(key.code);
             return;
         }
         let takes = |node: &Node| node.types || tree.key_takers.contains(&node.id);
-        let typing = terminal || (plain && focused.is_some_and(takes));
+        let typing = if raw {
+            plain
+        } else {
+            terminal || (plain && focused.is_some_and(takes))
+        };
         let chord = Chord {
             mods: key.mods,
             key: key.key,
@@ -343,11 +385,18 @@ impl Route {
             && !typing
         {
             self.run = Some(command.id.clone());
+            self.swallow(key.code);
             return;
         }
         let Some(node) = focused else {
             return;
         };
+        if raw {
+            if !key.repeat {
+                self.input.push(Typed::Key(key.clone()));
+            }
+            return;
+        }
         let types = plain && matches!(key.key, Key::Char(_) | Key::Space);
         if types && node.types {
             if let Some(text) = &key.text {
@@ -359,6 +408,12 @@ impl Route {
             self.hits.entry(self.focus).or_default().activated = true;
         }
         self.input.push(Typed::Key(key.clone()));
+    }
+
+    fn swallow(&mut self, code: u32) {
+        if !self.swallowed.contains(&code) {
+            self.swallowed.push(code);
+        }
     }
 
     fn tab(&mut self, back: bool, tree: &Tree) {
@@ -447,7 +502,7 @@ impl Route {
 mod tests {
     use super::super::test::{click, frames, key, move_to, press, release};
     use super::super::*;
-    use crate::input::{Button, Event, Key, KeyEvent, Mods};
+    use crate::input::{Button, Event, Key, KeyEvent, KeyRepeat, Locks, Mods};
 
     const WINDOW: Size = Size {
         width: 400,
@@ -963,11 +1018,7 @@ mod tests {
 
     #[test]
     fn the_wheel_reaches_a_scroll_box_under_a_clickable_child() {
-        let wheel = Event::Scroll {
-            at: (50.0, 10.0),
-            rows: 1.0,
-            columns: 0.0,
-        };
+        let wheel = crate::ui::test::wheel((50.0, 10.0), 1.0);
         let frames = frames(WINDOW, vec![(0, vec![]), (10, vec![wheel])], |ui| {
             let id = ui.id("list");
             let list = Spec {
@@ -1034,5 +1085,168 @@ mod tests {
                 None
             ]
         );
+    }
+
+    /// A press or release of `key` with the raw code `code`.
+    fn raw(key: Key, code: u32, pressed: bool) -> Event {
+        Event::Key(KeyEvent {
+            code,
+            pressed,
+            ..super::super::test::key(key)
+        })
+    }
+
+    /// The keys a raw pane took in the frames of `steps`, after frames
+    /// that click it into focus, as each key and whether it went down.
+    fn raw_pane_keys(steps: Vec<Vec<Event>>, mut declare: impl FnMut(&mut Ui)) -> Vec<(Key, bool)> {
+        let mut surface = crate::surface::Surface::new();
+        surface.set_raw_keys(true);
+        let mut all = vec![(0, vec![]), (10, click((50.0, 50.0), 10))];
+        let later = steps.into_iter().enumerate();
+        all.extend(later.map(|(i, events)| (20 + i as u64, events)));
+        let mut taken = Vec::new();
+        frames(WINDOW, all, |ui| {
+            declare(ui);
+            let pane = ui.surface(&mut surface);
+            let keys = ui.take_keys(pane.signal.id);
+            taken.extend(keys.iter().map(|key| (key.key, key.pressed)));
+        });
+        taken
+    }
+
+    #[test]
+    fn a_raw_pane_takes_every_press_and_release_tab_included() {
+        let steps = vec![vec![
+            raw(Key::Tab, 15, true),
+            raw(Key::Tab, 15, false),
+            raw(Key::Char('a'), 30, true),
+            raw(Key::Char('a'), 30, false),
+        ]];
+        let expected = vec![
+            (Key::Tab, true),
+            (Key::Tab, false),
+            (Key::Char('a'), true),
+            (Key::Char('a'), false),
+        ];
+        assert_eq!(raw_pane_keys(steps, |_| {}), expected);
+    }
+
+    #[test]
+    fn a_chord_bound_to_a_command_runs_and_a_raw_pane_sees_neither_its_press_nor_its_release() {
+        let ctrl_o = |pressed| {
+            Event::Key(KeyEvent {
+                mods: Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                },
+                code: 24,
+                pressed,
+                ..key(Key::Char('o'))
+            })
+        };
+        let steps = vec![
+            vec![ctrl_o(true)],
+            vec![ctrl_o(false), raw(Key::Char('a'), 30, true)],
+            vec![],
+        ];
+        let mut ran = false;
+        let taken = raw_pane_keys(steps, |ui| {
+            ran |= ui.command("open", "Open", Some("ctrl+o"))
+        });
+        assert!(ran);
+        assert_eq!(taken, [(Key::Char('a'), true)]);
+    }
+
+    #[test]
+    fn a_plain_key_bound_to_a_command_reaches_a_raw_pane_and_runs_no_command() {
+        let steps = vec![vec![
+            raw(Key::Char('a'), 30, true),
+            raw(Key::Char('a'), 30, false),
+        ]];
+        let mut ran = false;
+        let taken = raw_pane_keys(steps, |ui| ran |= ui.command("add", "Add", Some("a")));
+        assert!(!ran);
+        assert_eq!(taken, [(Key::Char('a'), true), (Key::Char('a'), false)]);
+    }
+
+    #[test]
+    fn a_held_chord_bound_to_a_command_runs_it_on_each_repeat_over_a_raw_pane() {
+        let ctrl_o = |pressed, repeat| {
+            Event::Key(KeyEvent {
+                mods: Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                },
+                code: 24,
+                pressed,
+                repeat,
+                ..key(Key::Char('o'))
+            })
+        };
+        let steps = vec![
+            vec![ctrl_o(true, false)],
+            vec![ctrl_o(true, true)],
+            vec![ctrl_o(true, true)],
+            vec![ctrl_o(false, false)],
+            vec![],
+        ];
+        let mut runs = 0;
+        let taken = raw_pane_keys(steps, |ui| {
+            runs += ui.command("open", "Open", Some("ctrl+o")) as u32
+        });
+        assert_eq!(runs, 3);
+        assert_eq!(taken, []);
+    }
+
+    #[test]
+    fn a_raw_pane_gets_no_repeats() {
+        let repeat = Event::Key(KeyEvent {
+            code: 30,
+            repeat: true,
+            ..key(Key::Char('a'))
+        });
+        let steps = vec![vec![
+            raw(Key::Char('a'), 30, true),
+            repeat,
+            raw(Key::Char('a'), 30, false),
+        ]];
+        let expected = [(Key::Char('a'), true), (Key::Char('a'), false)];
+        assert_eq!(raw_pane_keys(steps, |_| {}), expected);
+    }
+
+    #[test]
+    fn held_keys_start_from_those_held_at_focus_follow_each_press_and_release_and_clear_on_leave() {
+        let steps = vec![
+            (0, vec![Event::Focus(true), Event::KeysHeld(vec![42])]),
+            (1, vec![raw(Key::Char('a'), 30, true)]),
+            (2, vec![raw(Key::Other, 42, false)]),
+            (3, vec![Event::Focus(false)]),
+        ];
+        let mut held = Vec::new();
+        frames(WINDOW, steps, |ui| held.push(ui.held_keys().to_vec()));
+        held.dedup();
+        assert_eq!(held, [vec![42], vec![42, 30], vec![30], vec![]]);
+    }
+
+    #[test]
+    fn locks_and_key_repeat_follow_their_events() {
+        let caps = Locks {
+            caps: true,
+            num: false,
+        };
+        let repeat = KeyRepeat {
+            rate: 25,
+            delay_ms: 600,
+        };
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![Event::Locks(caps), Event::KeyRepeat(Some(repeat))]),
+            (2, vec![Event::KeyRepeat(None)]),
+        ];
+        let mut seen = Vec::new();
+        frames(WINDOW, steps, |ui| seen.push((ui.locks(), ui.key_repeat())));
+        seen.dedup();
+        let off = Locks::default();
+        assert_eq!(seen, [(off, None), (caps, Some(repeat)), (caps, None)]);
     }
 }

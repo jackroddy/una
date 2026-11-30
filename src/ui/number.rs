@@ -291,11 +291,7 @@ mod tests {
 
     #[test]
     fn the_wheel_changes_the_number_by_a_step_a_notch_and_up_raises_it() {
-        let wheel = |rows| Event::Scroll {
-            at: (100.0, 10.0),
-            rows,
-            columns: 0.0,
-        };
+        let wheel = |rows| crate::ui::test::wheel((100.0, 10.0), rows);
         let (values, _) = run(
             5.0,
             1.0,

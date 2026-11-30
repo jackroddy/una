@@ -720,11 +720,7 @@ mod tests {
 
     #[test]
     fn the_wheel_scrolls_by_three_rows_a_notch_and_stops_at_the_last_row() {
-        let wheel = |rows| Event::Scroll {
-            at: cell_at(1.0, 1.0),
-            rows,
-            columns: 0.0,
-        };
+        let wheel = |rows| crate::ui::test::wheel(cell_at(1.0, 1.0), rows);
         let steps = vec![
             (0, vec![]),
             (1, vec![]),

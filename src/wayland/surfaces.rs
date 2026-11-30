@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::os::fd::AsFd;
+use std::sync::Mutex;
 
 use smithay_client_toolkit::compositor::Region;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::subcompositor::SubcompositorState;
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_shm;
 use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -16,7 +18,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use super::{Silent, Window};
 use crate::surface::{
-    self, Buffer, Dmabuf, Format, Memory, Placement, Presented, Released, SurfaceFrame,
+    self, Asked, Buffer, Dmabuf, Format, Memory, Placement, Presented, Released, SurfaceFrame,
 };
 
 /// The subsurfaces of the app-drawn panes, by the number of their `Surface`.
@@ -25,7 +27,17 @@ pub(super) struct Surfaces {
     viewporter: WpViewporter,
     panes: HashMap<u64, Pane>,
     retired: Retired,
+
+    /// The shown panes from the bottom up, as last stacked.
+    stack: Vec<u64>,
+
+    /// The `on_frame` callbacks of panes in the build with no buffer to
+    /// show, for the window's own frame callback.
+    window_frame: Vec<Callback>,
 }
+
+/// What `Surface::on_frame` asks to run.
+type Callback = Box<dyn FnOnce() + Send>;
 
 /// One pane's subsurface.
 struct Pane {
@@ -102,6 +114,8 @@ impl Surfaces {
             viewporter,
             panes: HashMap::new(),
             retired: Retired::default(),
+            stack: Vec::new(),
+            window_frame: Vec::new(),
         }
     }
 }
@@ -109,7 +123,8 @@ impl Surfaces {
 impl Window {
     /// Places, fills or hides each pane's subsurface and commits it, and
     /// destroys the subsurfaces of dropped panes. Any pane `frames` does
-    /// not name is hidden.
+    /// not name is hidden. The panes are stacked in the order of `frames`,
+    /// the last on top.
     ///
     /// The commits must reach the compositor in the same flush as the
     /// main surface's, since Hyprland applies a subsurface's state when it
@@ -122,7 +137,7 @@ impl Window {
         }
         for (number, pane) in &mut self.surfaces.panes {
             if !named.contains(number) {
-                pane.apply(None);
+                pane.apply(None, false);
             }
         }
         for number in surface::take_dropped() {
@@ -130,11 +145,34 @@ impl Window {
                 pane.destroy(&mut self.surfaces.retired);
             }
         }
+        named.retain(|number| self.surfaces.panes.contains_key(number));
+        self.stack_panes(last_of_each(named));
+    }
+
+    /// Stacks the panes of `order` below the window, the first lowest, if
+    /// the order changed since the last call.
+    fn stack_panes(&mut self, order: Vec<u64>) {
+        let parent = self.window.wl_surface();
+        let panes = &self.surfaces.panes;
+        for (number, above) in restack(&self.surfaces.stack, &order) {
+            let subsurface = &panes[&number].subsurface;
+            match above {
+                Some(below) => subsurface.place_above(&panes[&below].surface),
+                None => subsurface.place_below(parent),
+            }
+        }
+        self.surfaces.stack = order;
+    }
+
+    /// Runs the `on_frame` callbacks handed to the window's frame callback.
+    pub(super) fn window_frame_done(&mut self) {
+        run(&mut self.surfaces.window_frame);
     }
 
     fn show_surface(&mut self, frame: SurfaceFrame) {
         if !self.surfaces.panes.contains_key(&frame.number) {
             if frame.placement.is_none() && frame.presented.is_none() {
+                hand_on(&frame.asked, false, false, &mut self.surfaces.window_frame);
                 return;
             }
             let pane = self.make_pane();
@@ -154,7 +192,14 @@ impl Window {
             pane.fresh = true;
         }
         let placement = frame.placement.filter(|_| pane.buffer.is_some());
-        pane.apply(placement);
+        let window_frame = &mut self.surfaces.window_frame;
+        let buffered = pane.buffer.is_some();
+        let waiting = hand_on(&frame.asked, placement.is_some(), buffered, window_frame);
+        let framed = !waiting.is_empty();
+        if framed {
+            (pane.surface).frame(&self.queue, PaneFrame(Mutex::new(waiting)));
+        }
+        pane.apply(placement, framed);
     }
 
     /// Whether the compositor accepts `presented`'s format and modifier,
@@ -280,8 +325,8 @@ impl Window {
 
 impl Pane {
     /// Moves, fills or hides the pane to match `placement`, and commits
-    /// if anything changed.
-    fn apply(&mut self, placement: Option<Placement>) {
+    /// if anything changed or a frame callback was asked for.
+    fn apply(&mut self, placement: Option<Placement>, framed: bool) {
         let Some(placement) = placement else {
             if self.shown.take().is_some() {
                 self.surface.attach(None, 0, 0);
@@ -298,6 +343,9 @@ impl Pane {
             buffer.busy = true;
             self.fresh = false;
         } else if self.shown == Some(placement) {
+            if framed {
+                self.surface.commit();
+            }
             return;
         }
         let shown = self.shown.replace(placement);
@@ -326,6 +374,75 @@ impl Pane {
     }
 }
 
+/// Hands on the `on_frame` callbacks waiting in `asked` of a pane in the
+/// build. They are returned for the pane's own frame callback while it is
+/// placed, and added to `window_frame` while it has no buffer. A pane with
+/// a buffer and no placement keeps them waiting.
+fn hand_on(
+    asked: &Mutex<Asked>,
+    placed: bool,
+    buffered: bool,
+    window_frame: &mut Vec<Callback>,
+) -> Vec<Callback> {
+    if !placed && buffered {
+        return Vec::new();
+    }
+    let waiting = std::mem::take(&mut surface::lock(asked).on_frame);
+    if placed {
+        return waiting;
+    }
+    window_frame.extend(waiting);
+    Vec::new()
+}
+
+/// `numbers` with each repeated number kept only where it last appears.
+fn last_of_each(numbers: Vec<u64>) -> Vec<u64> {
+    let mut kept: Vec<u64> = Vec::with_capacity(numbers.len());
+    for (at, &number) in numbers.iter().enumerate() {
+        if !numbers[at + 1..].contains(&number) {
+            kept.push(number);
+        }
+    }
+    kept
+}
+
+/// Takes the callbacks out of `callbacks` and runs each.
+fn run(callbacks: &mut Vec<Callback>) {
+    for done in std::mem::take(callbacks) {
+        done();
+    }
+}
+
+/// The moves that stack `order` from the bottom up below the window, or
+/// none when it is `last`: each pane, with the pane it goes just above,
+/// or `None` to go just below the window.
+fn restack(last: &[u64], order: &[u64]) -> Vec<(u64, Option<u64>)> {
+    if last == order {
+        return Vec::new();
+    }
+    let below = std::iter::once(None).chain(order.iter().copied().map(Some));
+    order.iter().copied().zip(below).collect()
+}
+
+/// The user data of a pane's frame callback: what the app asked to run
+/// when it fires.
+struct PaneFrame(Mutex<Vec<Callback>>);
+
+impl Dispatch2<WlCallback, Window> for PaneFrame {
+    fn event(
+        &self,
+        _: &mut Window,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        _: &Connection,
+        _: &QueueHandle<Window>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            run(&mut surface::lock(&self.0));
+        }
+    }
+}
+
 /// The user data of a pane's `wl_buffer`.
 struct Release;
 
@@ -348,12 +465,146 @@ impl Dispatch2<WlBuffer, Window> for Release {
 mod tests {
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use rustix::fs::{MemfdFlags, memfd_create};
     use wayland_client::protocol::wl_shm::WlShm;
 
     use super::*;
+    use crate::grid::{CellRect, Size};
+    use crate::panes::PaneTree;
+    use crate::surface::Surface;
+    use crate::ui::{FrameInput, PanePart, Ui};
+
+    /// The surfaces one frame of `build` at `now_ms` hands to the window.
+    fn surface_frames(ui: &mut Ui, now_ms: u64, build: impl FnMut(&mut Ui)) -> Vec<SurfaceFrame> {
+        let input = FrameInput {
+            window: Size {
+                width: 1000,
+                height: 800,
+            },
+            scale: 120,
+            metrics: crate::ui::test::metrics(),
+            now_ms,
+            events: Vec::new(),
+            clipboard: None,
+            clipboard_types: Vec::new(),
+            primary: None,
+            primary_types: Vec::new(),
+        };
+        ui.frame(input, build);
+        ui.take_surfaces()
+    }
+
+    /// A counter, and an `on_frame` callback that adds one to it.
+    fn counted() -> (Arc<AtomicUsize>, impl FnOnce() + Send + 'static) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let added = count.clone();
+        (count, move || _ = added.fetch_add(1, Ordering::Relaxed))
+    }
+
+    #[test]
+    fn on_frame_callbacks_wait_while_the_pane_is_not_in_the_build() {
+        let mut surface = Surface::new();
+        let (count, done) = counted();
+        surface.on_frame(done);
+        let mut ui = Ui::new();
+        let frames = surface_frames(&mut ui, 0, |ui| ui.label("no pane"));
+        assert!(frames.is_empty());
+        assert_eq!(surface::lock(&surface.asked()).on_frame.len(), 1);
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn on_frame_callbacks_are_taken_once_the_pane_is_built_for_the_window_frame_until_it_has_a_buffer()
+     {
+        let mut surface = Surface::new();
+        let (count, done) = counted();
+        surface.on_frame(done);
+        let mut ui = Ui::new();
+        let frames = surface_frames(&mut ui, 0, |ui| _ = ui.surface(&mut surface));
+        let mut window_frame = Vec::new();
+        let pane_frame = hand_on(&frames[0].asked, false, false, &mut window_frame);
+        assert!(pane_frame.is_empty());
+        assert_eq!(window_frame.len(), 1);
+        assert!(surface::lock(&surface.asked()).on_frame.is_empty());
+
+        let (_, done) = counted();
+        surface.on_frame(done);
+        let pane_frame = hand_on(&frames[0].asked, true, true, &mut window_frame);
+        assert_eq!((pane_frame.len(), window_frame.len()), (1, 1));
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn on_frame_callbacks_of_a_built_pane_with_a_buffer_and_no_placement_wait() {
+        let mut surface = Surface::new();
+        let (count, done) = counted();
+        surface.on_frame(done);
+        let mut window_frame = Vec::new();
+        let pane_frame = hand_on(&surface.asked(), false, true, &mut window_frame);
+        assert!(pane_frame.is_empty());
+        assert!(window_frame.is_empty());
+        assert_eq!(surface::lock(&surface.asked()).on_frame.len(), 1);
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_surface_built_twice_in_a_frame_is_stacked_once_where_it_was_last_built() {
+        assert_eq!(last_of_each(vec![1, 2, 1, 3, 3]), [2, 1, 3]);
+        let order = last_of_each(vec![4, 4]);
+        assert_eq!(restack(&[], &order), [(4, None)]);
+    }
+
+    #[test]
+    fn an_on_frame_callback_runs_once() {
+        let (count, done) = counted();
+        let mut callbacks: Vec<Callback> = vec![Box::new(done)];
+        run(&mut callbacks);
+        run(&mut callbacks);
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn panes_are_restacked_bottom_up_in_build_order_only_when_the_order_changes() {
+        let fresh = restack(&[], &[1, 2, 3]);
+        assert_eq!(fresh, [(1, None), (2, Some(1)), (3, Some(2))]);
+        assert_eq!(restack(&[1, 2, 3], &[1, 2, 3]), []);
+        let swapped = restack(&[1, 2, 3], &[1, 3, 2]);
+        assert_eq!(swapped, [(1, None), (3, Some(1)), (2, Some(3))]);
+    }
+
+    #[test]
+    fn a_floated_panes_surface_is_handed_to_the_window_last_so_it_stacks_on_top() {
+        let area = CellRect {
+            column: 0,
+            row: 0,
+            columns: 100,
+            rows: 40,
+        };
+        let mut tree = PaneTree::new(area, "chat".to_string());
+        tree.add_transient("terminal".to_string());
+        tree.add_transient("code".to_string());
+        let mut surfaces = [Surface::new(), Surface::new(), Surface::new()];
+        let numbers: Vec<u64> = surfaces.iter().map(Surface::number).collect();
+        let mut ui = Ui::new();
+        let mut order = Vec::new();
+        for (now_ms, floated) in [(0, None), (1, None), (2, Some(0)), (3, Some(0))] {
+            if let Some(pane) = floated {
+                tree.float(pane, 40, 20);
+            }
+            let frames = surface_frames(&mut ui, now_ms, |ui| {
+                ui.panes(&mut tree, |ui, pane, part| {
+                    if part == PanePart::Content {
+                        ui.surface(&mut surfaces[pane.id]);
+                    }
+                });
+            });
+            order = frames.iter().map(|frame| frame.number).collect();
+        }
+        assert_eq!(order.len(), 3);
+        assert_eq!(order.last(), Some(&numbers[0]));
+    }
 
     /// A `wl_buffer` on a connection with nothing at its other end.
     fn unread_wl_buffer() -> (Connection, UnixStream, WlBuffer) {

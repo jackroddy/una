@@ -1,6 +1,6 @@
 use super::{FrameInput, Metrics, Requests, Signal, TEXT_TYPES, Ui};
 use crate::grid::{Rect, Size};
-use crate::input::{Button, Chord, Event, Key, KeyEvent, Mods};
+use crate::input::{Button, Chord, Event, Key, KeyEvent, Mods, ScrollSource};
 use crate::scene::Scene;
 
 pub fn metrics() -> Metrics {
@@ -182,6 +182,20 @@ pub fn release(at: (f64, f64), time_ms: u32) -> Event {
 /// A left press and release at `at`.
 pub fn click(at: (f64, f64), time_ms: u32) -> Vec<Event> {
     vec![press(at, time_ms), release(at, time_ms)]
+}
+
+/// A wheel's travel of `rows` notches down at `at`.
+pub fn wheel(at: (f64, f64), rows: f64) -> Event {
+    Event::Scroll {
+        at,
+        rows,
+        columns: 0.0,
+        source: ScrollSource::Wheel,
+        steps: (0, (rows * 120.0) as i32),
+        distance: (0.0, rows * 15.0),
+        stop: (false, false),
+        inverted: false,
+    }
 }
 
 /// A press of `key` with no modifier and no text.

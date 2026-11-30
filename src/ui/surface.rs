@@ -48,6 +48,7 @@ impl Ui {
             cursor: surface.cursor(),
             placement: None,
         });
+        self.boxes[index].raw = surface.raw_keys();
 
         let mut signal = self.signal(id);
         let content = surface::content(signal.rect, self.scale);
@@ -171,12 +172,13 @@ impl Ui {
     /// Each pane of the last build, with where it goes and the buffer the
     /// app presented since the last call.
     pub(crate) fn take_surfaces(&mut self) -> Vec<SurfaceFrame> {
-        (self.last.boxes.iter())
-            .filter_map(|node| node.surface.as_ref())
+        (self.last.order.iter())
+            .filter_map(|&index| self.last.boxes[index].surface.as_ref())
             .map(|shown| SurfaceFrame {
                 number: shown.number,
                 placement: shown.placement,
                 presented: surface::lock(&shown.asked).presented.take(),
+                asked: shown.asked.clone(),
             })
             .collect()
     }
@@ -432,14 +434,7 @@ mod tests {
         let steps = vec![
             (0, vec![]),
             (10, test::click((50.0, 50.0), 10)),
-            (
-                20,
-                vec![crate::input::Event::Scroll {
-                    at: (50.0, 50.0),
-                    rows: 1.0,
-                    columns: 0.0,
-                }],
-            ),
+            (20, vec![crate::ui::test::wheel((50.0, 50.0), 1.0)]),
         ];
         frames(WINDOW, steps, |ui| signals.push(pane(ui, &mut surface)));
         assert!(signals.iter().any(|signal| signal.signal.clicked));

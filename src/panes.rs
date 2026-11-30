@@ -22,6 +22,7 @@ pub enum Axis {
 pub struct ContentId(pub u64);
 
 /// One of a pane's tabs.
+#[derive(Clone)]
 pub struct Tab {
     pub content: ContentId,
 
@@ -29,6 +30,7 @@ pub struct Tab {
     pub label: String,
 }
 
+#[derive(Clone)]
 pub struct Pane {
     pub id: usize,
     pub name: String,
@@ -155,6 +157,9 @@ pub struct PaneTree {
     pub panes: Vec<Pane>,
     pub focused: usize,
     pub zoom: Option<usize>,
+
+    /// The floating pane and its size in cells, as asked for.
+    floating: Option<(usize, u32, u32)>,
     root: Node,
     next_id: usize,
 }
@@ -178,6 +183,7 @@ impl PaneTree {
             panes,
             focused,
             zoom,
+            floating: None,
             root,
             next_id,
         };
@@ -243,7 +249,7 @@ impl PaneTree {
         let (x, y) = self.pane(self.focused)?.rect.center();
         let mut best: Option<(i64, usize)> = None;
         for pane in self.visible() {
-            if pane.id == self.focused {
+            if pane.id == self.focused || self.is_floating(pane.id) {
                 continue;
             }
             let (px, py) = pane.rect.center();
@@ -332,6 +338,9 @@ impl PaneTree {
         if self.zoom == Some(id) {
             self.zoom = None;
         }
+        if self.is_floating(id) {
+            self.floating = None;
+        }
         self.arrange();
         if self.focused == id {
             let next = heir
@@ -343,12 +352,59 @@ impl PaneTree {
     }
 
     pub fn toggle_zoom(&mut self, id: usize) {
+        if self.is_floating(id) {
+            self.floating = None;
+        }
         self.zoom = if self.zoom == Some(id) {
             None
         } else {
             Some(id)
         };
         self.arrange();
+    }
+
+    /// Floats `pane` over the split at a size in cells, centred, in place
+    /// of any pane already floating. It is drawn cut to the area. The pane
+    /// keeps its slot in the split, and floating it ends a zoom.
+    pub fn float(&mut self, pane: usize, columns: u32, rows: u32) {
+        if self.pane(pane).is_none() {
+            return;
+        }
+        self.floating = Some((pane, columns, rows));
+        self.zoom = None;
+        self.arrange();
+    }
+
+    /// Puts the floating pane back in its slot.
+    pub fn unfloat(&mut self) {
+        self.floating = None;
+    }
+
+    /// The floating pane and its size in cells, as asked for.
+    pub fn floating(&self) -> Option<(usize, u32, u32)> {
+        self.floating
+    }
+
+    pub(crate) fn is_floating(&self, pane: usize) -> bool {
+        self.floating.is_some_and(|(floating, ..)| floating == pane)
+    }
+
+    /// The floating pane and the cells it covers, centred in the area and
+    /// cut to it, while its slot shows.
+    pub(crate) fn float_rect(&self) -> Option<(usize, CellRect)> {
+        let (id, columns, rows) = self.floating?;
+        if self.pane(id)?.rect.is_empty() {
+            return None;
+        }
+        let columns = columns.max(1).min(self.area.columns);
+        let rows = rows.max(1).min(self.area.rows);
+        let rect = CellRect {
+            column: self.area.column + (self.area.columns - columns) / 2,
+            row: self.area.row + (self.area.rows - rows) / 2,
+            columns,
+            rows,
+        };
+        Some((id, rect))
     }
 
     /// Each boundary between panes with the cells a drag on it starts
@@ -365,13 +421,20 @@ impl PaneTree {
         if self.panes.len() < 2 || self.area.columns <= EDGE_BAND * 2 {
             return None;
         }
+        if self
+            .float_rect()
+            .is_some_and(|(_, rect)| rect.contains(column, row))
+        {
+            return None;
+        }
         if let Some((side, _)) = edge_strips(self.area)
             .into_iter()
             .find(|(_, strip)| strip.contains(column, row))
         {
             return Some(Drop::Edge(side));
         }
-        let target = self.pane_at(column, row).filter(|&id| id != dragged)?;
+        let target =
+            (self.pane_at(column, row)).filter(|&id| id != dragged && !self.is_floating(id))?;
         drop_zones(target, self.pane(target)?.rect)
             .into_iter()
             .find(|(_, zone)| zone.contains(column, row))
@@ -1093,5 +1156,110 @@ mod tests {
         let pills = tab_pills(1, 10, &[5, 5, 5]);
         assert_eq!(pills, [(1, 3), (4, 3), (7, 4)]);
         assert_eq!(pills[2].0 + pills[2].1, 11);
+    }
+
+    #[test]
+    fn a_floated_pane_is_centred_at_its_size_and_every_slot_stays_where_it_was() {
+        let mut layout = three_anchors();
+        let before: Vec<CellRect> = layout.panes.iter().map(|pane| pane.rect).collect();
+        layout.float(1, 40, 20);
+        let after: Vec<CellRect> = layout.panes.iter().map(|pane| pane.rect).collect();
+        assert_eq!(after, before);
+        let rect = CellRect {
+            column: 30,
+            row: 10,
+            columns: 40,
+            rows: 20,
+        };
+        assert_eq!(layout.float_rect(), Some((1, rect)));
+        assert_eq!(layout.floating(), Some((1, 40, 20)));
+        layout.float(2, 30, 10);
+        assert_eq!(layout.floating(), Some((2, 30, 10)));
+        layout.unfloat();
+        assert_eq!(layout.floating(), None);
+        assert_eq!(layout.float_rect(), None);
+    }
+
+    #[test]
+    fn a_floated_size_is_cut_to_the_area() {
+        let mut layout = three_anchors();
+        layout.float(0, 500, 500);
+        assert_eq!(layout.floating(), Some((0, 500, 500)));
+        assert_eq!(layout.float_rect(), Some((0, AREA)));
+        layout.float(0, 60, 30);
+        layout.resize(CellRect {
+            columns: 50,
+            rows: 20,
+            ..AREA
+        });
+        let (_, rect) = layout.float_rect().unwrap();
+        assert_eq!((rect.columns, rect.rows), (50, 20));
+    }
+
+    #[test]
+    fn a_float_cut_by_a_smaller_area_grows_back_to_the_size_asked_for_when_the_area_grows() {
+        let mut layout = three_anchors();
+        layout.resize(CellRect {
+            columns: 50,
+            rows: 20,
+            ..AREA
+        });
+        layout.float(1, 60, 30);
+        let (_, rect) = layout.float_rect().unwrap();
+        assert_eq!((rect.columns, rect.rows), (50, 20));
+        layout.resize(AREA);
+        let (_, rect) = layout.float_rect().unwrap();
+        assert_eq!((rect.columns, rect.rows), (60, 30));
+        assert_eq!(layout.floating(), Some((1, 60, 30)));
+    }
+
+    #[test]
+    fn removing_or_zooming_the_floated_pane_ends_the_float() {
+        let mut layout = three_anchors();
+        layout.float(2, 20, 10);
+        layout.remove(2);
+        assert_eq!(layout.floating(), None);
+        layout.float(0, 20, 10);
+        layout.toggle_zoom(0);
+        assert_eq!(layout.floating(), None);
+        assert_eq!(layout.zoom, Some(0));
+    }
+
+    #[test]
+    fn floating_a_pane_ends_a_zoom_and_zooming_another_pane_hides_the_float() {
+        let mut layout = three_anchors();
+        layout.toggle_zoom(0);
+        layout.float(1, 20, 10);
+        assert_eq!(layout.zoom, None);
+        layout.toggle_zoom(0);
+        assert_eq!(layout.floating(), Some((1, 20, 10)));
+        assert_eq!(layout.float_rect(), None);
+    }
+
+    #[test]
+    fn a_restored_tree_floats_nothing() {
+        let panes = vec![Pane::new(0, "chat".to_string())];
+        let restored = PaneTree::restore(AREA, panes, Node::Leaf(0), 0, None);
+        assert_eq!(restored.floating(), None);
+    }
+
+    #[test]
+    fn the_neighbour_of_a_pane_is_never_the_floated_pane() {
+        let mut layout = three_anchors();
+        layout.focused = 2;
+        assert_eq!(layout.neighbour(Direction::Up), Some(1));
+        layout.float(1, 20, 10);
+        assert_eq!(layout.neighbour(Direction::Up), Some(0));
+        assert_eq!(layout.neighbour(Direction::Right), None);
+    }
+
+    #[test]
+    fn a_pane_cannot_drop_on_the_floated_pane_or_its_slot() {
+        let mut layout = three_anchors();
+        assert!(layout.drop_at(0, 80, 5).is_some());
+        layout.float(1, 40, 20);
+        assert_eq!(layout.drop_at(0, 80, 5), None, "the slot");
+        assert_eq!(layout.drop_at(2, 40, 15), None, "over the float");
+        assert!(layout.drop_at(2, 25, 20).is_some());
     }
 }

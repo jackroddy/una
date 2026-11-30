@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use crate::app::Waker;
 use crate::grid::{Point, Rect, Size};
 use crate::image::{Image, Images};
-use crate::input::{Chord, Cursor, Event, KeyEvent, Modifier, Mods};
+use crate::input::{Chord, Cursor, Event, KeyEvent, KeyRepeat, Locks, Modifier, Mods};
 use crate::scene::{Face, ImageId, Scene};
 use crate::text::Fonts;
 use crate::theme::{Palette, Rgba, SettingsLayer, mix};
@@ -38,7 +38,7 @@ mod tree;
 mod widgets;
 
 pub use bar::Span;
-pub use chrome::{PanePart, PanesSignal};
+pub use chrome::{Mark, PanePart, PanesSignal};
 use command::{Command, CommandPalette, Completion, Group};
 pub use field::FieldSignal;
 pub use overlay::{Answer, Choice, MenuEntry, MenuSignal};
@@ -415,6 +415,14 @@ struct Node {
     /// included, as a terminal does.
     terminal: bool,
 
+    /// The box takes every press and release while focused, Tab
+    /// included, and no repeat. A command chord with Ctrl, Alt or Super
+    /// still runs its command.
+    raw: bool,
+
+    /// A hit search stops at the box, as it does at a box on `Popup`.
+    stops: bool,
+
     /// The box cuts its children along its flow to its inner length, so
     /// text that does not fit ends in an ellipsis.
     cut: bool,
@@ -451,6 +459,8 @@ impl Node {
             surface: None,
             image: None,
             terminal: false,
+            raw: false,
+            stops: false,
             cut: false,
             draw: None,
         }
@@ -615,6 +625,12 @@ pub struct Ui {
     /// The app's own pane modifier, which overrides the settings'.
     pane_modifier: Option<Modifier>,
 
+    /// Whether `Ui::panes` declares `pane.close`.
+    pane_close_command: bool,
+
+    /// The marks the app has set on panes in this build.
+    pane_marks: HashMap<usize, Mark>,
+
     /// The one menu that is open.
     menu: Option<overlay::Menu>,
 
@@ -713,6 +729,8 @@ impl Ui {
             disabled: false,
             settings_pane_modifier: Modifier::Ctrl,
             pane_modifier: None,
+            pane_close_command: true,
+            pane_marks: HashMap::new(),
             menu: None,
             commands: Vec::new(),
             groups: Vec::new(),
@@ -793,6 +811,7 @@ impl Ui {
         self.completions.clear();
         self.group = None;
         self.query_read.set(None);
+        self.pane_marks.clear();
         self.key_takers.clear();
         self.tab_takers.clear();
         self.drop_takers.clear();
@@ -1062,6 +1081,7 @@ impl Ui {
     /// The key presses meant for the box with this id, if it has focus. They
     /// are removed, so nothing else sees them. While the box has focus, a
     /// key with no Ctrl, Alt or Super comes here before a command bound to it.
+    /// A pane marked by `Surface::set_raw_keys` gets its releases here too.
     pub fn take_keys(&mut self, id: Id) -> Vec<KeyEvent> {
         if id != Id::NONE {
             self.key_takers.insert(id);
@@ -1108,6 +1128,22 @@ impl Ui {
     /// The modifier keys held now.
     pub fn mods(&self) -> Mods {
         self.route.mods
+    }
+
+    /// The lock keys that are on now.
+    pub fn locks(&self) -> Locks {
+        self.route.locks
+    }
+
+    /// How the compositor repeats a held key, or `None` when it repeats
+    /// none.
+    pub fn key_repeat(&self) -> Option<KeyRepeat> {
+        self.route.repeat
+    }
+
+    /// The raw codes of the keys held now, in the order they went down.
+    pub fn held_keys(&self) -> &[u32] {
+        &self.route.held
     }
 
     /// Milliseconds since the app started, as of this frame.
@@ -1165,7 +1201,7 @@ impl Ui {
     /// a terminal does. It answers from the last build's boxes, as the keys
     /// of this build were routed.
     pub fn typing(&self) -> bool {
-        (self.route.focused(&self.last)).is_some_and(|node| node.types || node.terminal)
+        (self.route.focused(&self.last)).is_some_and(|node| node.types || node.terminal || node.raw)
     }
 
     /// Whether the last build had boxes on `Layer::Popup` or `Layer::Modal`,

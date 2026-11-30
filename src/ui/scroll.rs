@@ -218,11 +218,7 @@ mod tests {
     };
 
     fn wheel(rows: f64) -> Event {
-        Event::Scroll {
-            at: (10.0, 10.0),
-            rows,
-            columns: 0.0,
-        }
+        crate::ui::test::wheel((10.0, 10.0), rows)
     }
 
     #[test]

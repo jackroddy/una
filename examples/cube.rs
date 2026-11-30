@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 use gbm::{BufferObject, BufferObjectFlags, Device, Format, Modifier};
@@ -63,6 +63,9 @@ enum Job {
     Resize(u32, u32),
     Spin(bool),
 
+    /// The compositor asked for the pane's next frame.
+    Frame,
+
     /// The compositor released the buffer with this number.
     Release(u64),
 }
@@ -95,11 +98,14 @@ fn main() {
             });
         });
         while let Ok((number, dmabuf)) = frames.try_recv() {
-            let jobs = jobs.clone();
-            let released = move || _ = jobs.send(Job::Release(number));
+            let release_jobs = jobs.clone();
+            let released = move || _ = release_jobs.send(Job::Release(number));
             if let Err(error) = surface.present_dmabuf(dmabuf, released) {
                 eprintln!("cannot show the dmabuf: {error}");
+                continue;
             }
+            let frame_jobs = jobs.clone();
+            surface.on_frame(move || _ = frame_jobs.send(Job::Frame));
         }
     });
 }
@@ -116,19 +122,18 @@ fn spawn_worker(formats: Vec<(u32, u64)>, waker: Waker) -> (Sender<Job>, Receive
         });
         let mut size = (0, 0);
         let mut spinning = true;
-        let mut resized = false;
+
+        // a frame is wanted, after a resize, a restart of the spin, or
+        // the compositor asking for the pane's next frame
+        let mut due = false;
         let mut angle = 0.0;
         let mut last = Instant::now();
         let mut next = 0;
         let mut free: Vec<Target> = Vec::new();
         let mut shown: HashMap<u64, Target> = HashMap::new();
         loop {
-            let job = if (spinning || resized) && !free.is_empty() {
-                match job_queue.try_recv() {
-                    Ok(job) => Some(job),
-                    Err(TryRecvError::Empty) => None,
-                    Err(TryRecvError::Disconnected) => return,
-                }
+            let job = if due && !free.is_empty() {
+                None
             } else {
                 match job_queue.recv() {
                     Ok(job) => Some(job),
@@ -145,12 +150,14 @@ fn spawn_worker(formats: Vec<(u32, u64)>, waker: Waker) -> (Sender<Job>, Receive
                         next += 1;
                         free.push(gpu.target(next, width, height));
                     }
-                    resized = true;
+                    due = true;
                 }
                 Some(Job::Spin(on)) => {
                     spinning = on;
                     last = Instant::now();
+                    due |= on;
                 }
+                Some(Job::Frame) => due |= spinning,
                 Some(Job::Release(number)) => {
                     let Some(target) = shown.remove(&number) else {
                         continue;
@@ -172,7 +179,7 @@ fn spawn_worker(formats: Vec<(u32, u64)>, waker: Waker) -> (Sender<Job>, Receive
                     let number = target.number;
                     let dmabuf = target.dmabuf(gpu.format);
                     shown.insert(number, target);
-                    resized = false;
+                    due = false;
                     if frame_sender.send((number, dmabuf)).is_err() {
                         return;
                     }

@@ -22,11 +22,27 @@ pub enum Event {
         time_ms: u32,
     },
 
-    /// Wheel travel in notches. One notch of a wheel is 1.0.
+    /// Wheel travel in notches, with what the compositor said of it. One
+    /// notch of a wheel is 1.0. A scroll that only ends a finger's travel
+    /// has a `stop` and no travel.
     Scroll {
         at: (f64, f64),
         rows: f64,
         columns: f64,
+        source: ScrollSource,
+
+        /// The wheel's steps in 120ths of a notch, across and down.
+        steps: (i32, i32),
+
+        /// The travel in pixels, across and down.
+        distance: (f64, f64),
+
+        /// Whether the travel ended, across and down.
+        stop: (bool, bool),
+
+        /// Whether the content moves opposite to the finger or wheel, as
+        /// with natural scrolling.
+        inverted: bool,
     },
 
     /// A touchpad pinch, as the factor its scale changed by since the
@@ -39,6 +55,15 @@ pub enum Event {
 
     /// The modifier keys held changed.
     Mods(Mods),
+
+    /// The raw codes of the keys held as the window gained keyboard focus.
+    KeysHeld(Vec<u32>),
+
+    /// Caps Lock or Num Lock changed.
+    Locks(Locks),
+
+    /// The compositor's key repeat changed, or turned off for `None`.
+    KeyRepeat(Option<KeyRepeat>),
 
     /// The window gained or lost keyboard focus.
     Focus(bool),
@@ -107,6 +132,41 @@ pub struct Mods {
     pub shift: bool,
     pub alt: bool,
     pub logo: bool,
+}
+
+/// The lock keys that are on.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Locks {
+    pub caps: bool,
+    pub num: bool,
+}
+
+/// How the compositor repeats a held key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyRepeat {
+    /// The repeats per second.
+    pub rate: u32,
+
+    /// The milliseconds from the press to the first repeat.
+    pub delay_ms: u32,
+}
+
+/// What a scroll came from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScrollSource {
+    /// A wheel that turns in notches. una also gives this for a scroll
+    /// with steps when the compositor names no source.
+    Wheel,
+
+    /// A finger on a touchpad, which ends its travel with a stop.
+    Finger,
+
+    /// A device that scrolls without notches. una also gives this for a
+    /// scroll without steps when the compositor names no source.
+    Continuous,
+
+    /// A wheel tilted sideways.
+    WheelTilt,
 }
 
 /// One modifier key.

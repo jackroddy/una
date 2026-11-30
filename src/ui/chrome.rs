@@ -3,13 +3,19 @@ use std::hash::Hash;
 use super::widgets::{CLOSE_ICON, PILL_RADIUS};
 use super::{Align, Flow, Id, Layer, Length, Look, Spec, Style, Ui};
 use crate::grid::{CellRect, Point, Size, scaled};
-use crate::input::{Cursor, Modifier};
+use crate::input::{Cursor, Event, Modifier};
 use crate::panes::{Axis, Direction, Drop, Pane, PaneTree, drop_zones, edge_strips};
 use crate::scene::Face;
-use crate::theme::Rgba;
+use crate::theme::{Rgba, mix};
 
 /// How long the pane modifier is held before the bar shows.
 const BAR_HOLD_MS: u64 = 50;
+
+/// How long a pulsing mark takes to fade out and back.
+const PULSE_PERIOD_MS: u64 = 1200;
+
+/// How often a pulsing mark is painted.
+const PULSE_STEP_MS: u64 = 33;
 
 /// The cells each zoom and close button takes on the bar.
 const BUTTON_WIDTH: u16 = 4;
@@ -64,6 +70,17 @@ pub enum PanePart {
     Content,
 }
 
+/// A colour an app puts on a pane's outline to draw the eye to it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Mark {
+    /// The outline's colour, from `Ui::palette`.
+    pub color: Rgba,
+
+    /// The outline fades between `color` and its usual colour, instead of
+    /// holding `color`.
+    pub pulse: bool,
+}
+
 /// What `Ui::panes` did in this frame.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct PanesSignal {
@@ -71,8 +88,29 @@ pub struct PanesSignal {
     /// The app decides whether it closes, and removes it from the tree.
     pub close: Option<usize>,
 
-    /// The tree changed shape in this frame.
+    /// A pane's rectangle, the focused pane, the tab a pane shows, or the
+    /// floating pane changed in this frame.
     pub changed: bool,
+}
+
+/// What `PanesSignal::changed` compares.
+#[derive(Clone, PartialEq)]
+struct Snapshot {
+    rects: Vec<CellRect>,
+    shown: Vec<usize>,
+    focused: usize,
+    floating: Option<(usize, u32, u32)>,
+}
+
+impl Snapshot {
+    fn of(tree: &PaneTree) -> Snapshot {
+        Snapshot {
+            rects: tree.panes.iter().map(|pane| pane.rect).collect(),
+            shown: tree.panes.iter().map(|pane| pane.shown).collect(),
+            focused: tree.focused,
+            floating: tree.floating(),
+        }
+    }
 }
 
 /// The payload of a drag that moves a pane.
@@ -89,13 +127,20 @@ struct PaneDrag {
     grab: (f64, f64),
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct PanesState {
     /// When the pane modifier went down, while it is held.
     held_since: Option<u64>,
 
+    /// A key was pressed while the pane modifier was down, which keeps the
+    /// bar hidden until the modifier goes up.
+    chorded: bool,
+
     /// The window's size in the last build.
     window: Option<Size>,
+
+    /// The tree as the last build left it.
+    last: Option<Snapshot>,
 }
 
 /// The ids of one pane's boxes.
@@ -134,6 +179,11 @@ fn child(parent: Id, key: impl Hash) -> Id {
     Id(super::hash(parent.0, key).max(1))
 }
 
+/// The id of the box over the slot of a floating pane.
+fn slot_id(panes: Id, pane: usize) -> Id {
+    child(panes, ("##slot", pane))
+}
+
 /// `rect` in pixels from the top left of the panes' box.
 fn px(rect: CellRect, cell: Size) -> (Point, Length, Length) {
     let at = Point {
@@ -158,6 +208,19 @@ impl Ui {
         self.pane_modifier = Some(modifier);
     }
 
+    /// Whether `Ui::panes` declares `pane.close`. It does by default, and
+    /// the choice holds for later frames.
+    pub fn set_pane_close_command(&mut self, declared: bool) {
+        self.pane_close_command = declared;
+    }
+
+    /// Marks `pane` in this frame's `Ui::panes`, which draws its outline
+    /// in the mark's colour. Call it before `Ui::panes`, in each frame the
+    /// mark is wanted. A second mark on the same pane replaces the first.
+    pub fn mark_pane(&mut self, pane: usize, mark: Mark) {
+        self.pane_marks.insert(pane, mark);
+    }
+
     pub(crate) fn set_settings_pane_modifier(&mut self, modifier: Modifier) {
         self.settings_pane_modifier = modifier;
     }
@@ -165,7 +228,8 @@ impl Ui {
     /// The panes of `tree` with their outlines, tab strips and bars, filling
     /// the parent box. `build` is called for each visible pane's content,
     /// and for its bar while the bar shows. The focused pane's commands
-    /// are declared with `Ui::command`.
+    /// are declared with `Ui::command`. The pane `PaneTree::float` names
+    /// is built centred over the others, and its slot shows only its name.
     pub fn panes(
         &mut self,
         tree: &mut PaneTree,
@@ -174,14 +238,16 @@ impl Ui {
         let id = self.id("##panes");
         let mut state = self.state::<PanesState>(id);
         let bar = self.bar_shown(&mut state);
-        let before: Vec<CellRect> = tree.panes.iter().map(|pane| pane.rect).collect();
+        let before = state.last.take().unwrap_or_else(|| Snapshot::of(tree));
         let origin = self.fit_area(id, tree, &mut state);
         let mut signal = PanesSignal::default();
         self.pane_clicks(id, tree, &mut signal);
         self.pane_commands(tree, &mut signal);
         self.drag_boundaries(id, tree, origin);
         let dragged = self.drag_pane(id, tree, origin);
-        signal.changed = tree.panes.iter().map(|pane| pane.rect).ne(before);
+        let after = Snapshot::of(tree);
+        signal.changed = after != before;
+        state.last = Some(after);
         self.set_state(id, state);
 
         let spec = Spec {
@@ -199,10 +265,24 @@ impl Ui {
         self.group(spec, |ui| {
             for pane in tree.visible() {
                 let ids = PaneIds::new(id, pane.id);
+                if tree.is_floating(pane.id) {
+                    ui.slot(id, tree, pane);
+                    continue;
+                }
                 let moving = dragged.is_some_and(|(drag, _)| drag.pane == pane.id);
                 ui.pane(tree, pane, &ids, bar, moving, &mut build);
             }
             ui.boundaries(id, tree);
+            if let Some((floating, rect)) = tree.float_rect()
+                && let Some(pane) = tree.pane(floating)
+            {
+                let floated = Pane {
+                    rect,
+                    ..pane.clone()
+                };
+                let ids = PaneIds::new(id, floating);
+                ui.pane(tree, &floated, &ids, bar, false, &mut build);
+            }
             if let Some((drag, Some(cell))) = dragged {
                 ui.drop_targets(tree, drag, cell);
             }
@@ -220,8 +300,19 @@ impl Ui {
     /// Whether the pane modifier has been held long enough for the bar to
     /// show, asking for the frame that shows it when it has not.
     fn bar_shown(&mut self, state: &mut PanesState) -> bool {
-        if !self.mods().has(self.pane_modifier()) {
+        let modifier = self.pane_modifier();
+        if !self.mods().has(modifier) {
             state.held_since = None;
+            state.chorded = false;
+            return false;
+        }
+
+        // the press of the modifier itself arrives before the modifier
+        // is held, so only a key pressed with it held is a chord
+        let chord = (self.events().iter())
+            .any(|event| matches!(event, Event::Key(key) if key.pressed && key.mods.has(modifier)));
+        state.chorded |= chord;
+        if state.chorded {
             return false;
         }
         let shows_at = *state.held_since.get_or_insert(self.now_ms) + BAR_HOLD_MS;
@@ -299,6 +390,7 @@ impl Ui {
         };
         let tabs = pane.tabs.len();
         let neighbours = DIRECTIONS.map(|(direction, ..)| tree.neighbour(direction));
+        let floating = tree.is_floating(focused);
         for ((_, focus, move_to), neighbour) in DIRECTIONS.iter().zip(neighbours) {
             let Some(neighbour) = neighbour else {
                 continue;
@@ -306,14 +398,14 @@ impl Ui {
             if self.command(focus.0, focus.1, None) {
                 tree.focused = neighbour;
             }
-            if self.command(move_to.0, move_to.1, None) {
+            if !floating && self.command(move_to.0, move_to.1, None) {
                 tree.apply_drop(focused, Drop::Swap(neighbour));
             }
         }
         if self.command("pane.zoom", "Zoom the pane", None) {
             tree.toggle_zoom(focused);
         }
-        if self.command("pane.close", "Close the pane", None) {
+        if self.pane_close_command && self.command("pane.close", "Close the pane", None) {
             signal.close = Some(focused);
         }
         if tabs < 2 {
@@ -335,7 +427,12 @@ impl Ui {
     /// in this build.
     fn pressed_pane(&self, id: Id, tree: &PaneTree) -> Option<usize> {
         let boxes: Vec<(Id, usize)> = (tree.panes.iter())
-            .map(|pane| (PaneIds::new(id, pane.id).pane, pane.id))
+            .flat_map(|pane| {
+                [
+                    (PaneIds::new(id, pane.id).pane, pane.id),
+                    (slot_id(id, pane.id), pane.id),
+                ]
+            })
             .collect();
         let mut at = *self.last.index.get(&self.route.pressed)?;
         loop {
@@ -371,7 +468,7 @@ impl Ui {
         let cell = self.metrics.cell;
         let pointer = self.route.pointer();
         if let Some(press) = self.route.press_at {
-            for pane in tree.visible() {
+            for pane in tree.visible().filter(|pane| !tree.is_floating(pane.id)) {
                 let ids = PaneIds::new(id, pane.id);
                 let corner = px(pane.rect, cell).0;
                 let drag = PaneDrag {
@@ -430,9 +527,19 @@ impl Ui {
             ..Spec::default()
         };
         let focused = pane.id == tree.focused;
-        let held = self.mods().has(self.pane_modifier());
+        let floated = tree.is_floating(pane.id);
+        let held = self.mods().has(self.pane_modifier()) && !floated;
+        let spec = Spec {
+            look: Look {
+                fill: floated.then_some(self.palette.background),
+                ..Look::default()
+            },
+            ..spec
+        };
         self.group(spec, |ui| {
-            ui.outline(tree.area, pane.rect, focused);
+            ui.boxes[ui.parent].stops = floated;
+            let color = ui.outline_color(pane.id, focused);
+            ui.outline(tree.area, pane.rect, color);
             let client = pane.client_rect();
             let (mut at, width, height) = px(client, cell);
             if !client.is_empty() {
@@ -482,9 +589,77 @@ impl Ui {
         });
     }
 
+    /// A floating pane's slot: its outline and its name, with no content.
+    fn slot(&mut self, id: Id, tree: &PaneTree, pane: &Pane) {
+        let cell = self.metrics.cell;
+        let (at, width, height) = px(pane.rect, cell);
+        let spec = Spec {
+            id: slot_id(id, pane.id),
+            width,
+            height,
+            float: Some(at),
+            click: true,
+            ..Spec::default()
+        };
+        let focused = pane.id == tree.focused;
+        let inner = pane.rect.inner();
+        let (text, face) = if focused {
+            (self.palette.foreground, Face::ChromeBold)
+        } else {
+            (self.palette.light_foreground, Face::Chrome)
+        };
+        self.group(spec, |ui| {
+            let color = if focused {
+                ui.palette.cyan
+            } else {
+                ui.palette.muted
+            };
+            ui.outline(tree.area, pane.rect, color);
+            if inner.columns < 3 || inner.is_empty() {
+                return;
+            }
+            ui.leaf(Spec {
+                text: &pane.name,
+                width: Length::Px((inner.columns as i32 - 2) * cell.width),
+                height: Length::Cells(1),
+                pad: [cell.width, 0, cell.width, 0],
+                face,
+                float: Some(Point {
+                    x: cell.width,
+                    y: cell.height,
+                }),
+                look: Look {
+                    text: Some(text),
+                    ..Look::default()
+                },
+                ..Spec::default()
+            });
+        });
+    }
+
+    /// The colour of a pane's outline: its mark's, else cyan while it has
+    /// focus and muted otherwise. A pulsing mark asks for the frames it
+    /// is painted in.
+    fn outline_color(&mut self, pane: usize, focused: bool) -> Rgba {
+        let Some(mark) = self.pane_marks.get(&pane).copied() else {
+            return if focused {
+                self.palette.cyan
+            } else {
+                self.palette.muted
+            };
+        };
+        if !mark.pulse {
+            return mark.color;
+        }
+        self.paint_at(self.now_ms + PULSE_STEP_MS);
+        let phase = (self.now_ms % PULSE_PERIOD_MS) as f32 / PULSE_PERIOD_MS as f32;
+        let faded = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+        mix(mark.color, self.palette.muted, faded)
+    }
+
     /// The pane's outline, half a cell inside the edge of the area and a
     /// quarter of a cell inside an edge it shares with another pane.
-    fn outline(&mut self, area: CellRect, rect: CellRect, focused: bool) {
+    fn outline(&mut self, area: CellRect, rect: CellRect, color: Rgba) {
         let cell = self.metrics.cell;
         let inset = |outer: bool, cell: i32| if outer { cell / 2 } else { cell / 4 };
         let left = inset(rect.column == area.column, cell.width);
@@ -494,11 +669,6 @@ impl Ui {
             cell.width,
         );
         let bottom = inset(rect.row + rect.rows == area.row + area.rows, cell.height);
-        let color = if focused {
-            self.palette.cyan
-        } else {
-            self.palette.muted
-        };
         self.leaf(Spec {
             width: Length::Px(rect.columns as i32 * cell.width - left - right),
             height: Length::Px(rect.rows as i32 * cell.height - top - bottom),
@@ -631,7 +801,7 @@ impl Ui {
                     ..Look::default()
                 },
                 click: true,
-                cursor: Some(Cursor::Grab),
+                cursor: (!tree.is_floating(pane.id)).then_some(Cursor::Grab),
                 ..Spec::default()
             });
             ui.space(Length::Cells(1));
@@ -730,6 +900,9 @@ impl Ui {
     /// dragged one, and the strip along the edge of the area under the
     /// pointer, with the zone the pane would drop on filled.
     fn drop_targets(&mut self, tree: &PaneTree, drag: PaneDrag, (column, row): (u32, u32)) {
+        if (tree.float_rect()).is_some_and(|(_, rect)| rect.contains(column, row)) {
+            return;
+        }
         let active = tree.drop_at(drag.pane, column, row);
         let accent = self.palette.accent;
         let [red, green, blue, _] = accent;
@@ -748,7 +921,8 @@ impl Ui {
                 ..Spec::default()
             });
         };
-        let target = tree.pane_at(column, row).filter(|&id| id != drag.pane);
+        let target =
+            (tree.pane_at(column, row)).filter(|&id| id != drag.pane && !tree.is_floating(id));
         if let Some(pane) = target.and_then(|id| tree.pane(id)) {
             for (drop, rect) in drop_zones(pane.id, pane.rect) {
                 zone(self, rect, active == Some(drop));
@@ -810,7 +984,7 @@ mod tests {
     use crate::input::{Event, Mods};
     use crate::panes::{ContentId, Tab};
     use crate::scene::Shape;
-    use crate::theme::Palette;
+    use crate::theme::{Palette, mix};
 
     const WINDOW: Size = Size {
         width: 1000,
@@ -1141,7 +1315,8 @@ mod tests {
         let steps = with_bar(vec![click(px(2, 1), 51), vec![move_to(px(75, 30))]]);
         let (frames, signals) = run(&mut tree, steps);
         assert_eq!(rects(&tree), before);
-        assert!(signals.iter().all(|signal| !signal.changed));
+        let changed = signals.iter().filter(|signal| signal.changed).count();
+        assert_eq!(changed, 1, "only the focus moved");
         assert_eq!(frames[3].rects_of("chat").len(), 1);
     }
 
@@ -1162,11 +1337,11 @@ mod tests {
         assert_eq!(tree.pane(2).unwrap().rect, chat);
         let changed: Vec<bool> = signals.iter().map(|signal| signal.changed).collect();
         assert_eq!(
-            changed.iter().position(|&changed| changed),
+            changed.iter().rposition(|&changed| changed),
             Some(8),
             "a pane never moved drops nowhere, and the release after a move swaps"
         );
-        assert_eq!(changed.iter().filter(|&&changed| changed).count(), 1);
+        assert_eq!(changed.iter().filter(|&&changed| changed).count(), 2);
 
         let steps = vec![
             (0, vec![ctrl(true)]),
@@ -1184,6 +1359,7 @@ mod tests {
     #[test]
     fn removing_the_dragged_pane_ends_the_drag_so_its_release_drops_nothing() {
         let mut tree = three_anchors();
+        tree.focused = 0;
         let steps = vec![
             (0, vec![ctrl(true)]),
             (1, vec![press(px(5, 5), 1)]),
@@ -1203,7 +1379,8 @@ mod tests {
             rects(&tree),
             [rect_cells(0, 0, 100, 20), rect_cells(0, 20, 100, 20)]
         );
-        assert!(changed.iter().all(|&changed| !changed));
+        let changes = changed.iter().filter(|&&changed| changed).count();
+        assert_eq!(changes, 1, "the app's removal, and no drop");
         assert!(frames[3].rects_of("chat").is_empty());
     }
 
@@ -1501,5 +1678,301 @@ mod tests {
         assert!(!frames[1].shows("Move the pane right"));
         assert!(frames[1].shows("Zoom the pane"));
         assert!(!frames[1].shows("Show the next tab"));
+    }
+
+    #[test]
+    fn a_chord_on_the_pane_modifier_hides_the_bars_until_the_modifier_goes_up() {
+        let mut tree = three_anchors();
+        let steps = vec![
+            (0, vec![]),
+            (10, vec![ctrl(true)]),
+            (60, vec![]),
+            (100, vec![chord("ctrl+c")]),
+            (110, vec![]),
+            (120, vec![ctrl(false)]),
+            (130, vec![ctrl(true)]),
+            (140, vec![]),
+            (200, vec![]),
+        ];
+        let (frames, _) = run(&mut tree, steps);
+        let bar: Vec<bool> = frames.iter().map(|frame| drawn(frame, "chat")).collect();
+        assert_eq!(
+            bar,
+            [false, false, true, false, false, false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn a_click_on_another_pane_a_change_of_tab_and_a_tab_command_each_set_changed() {
+        let mut tree = three_anchors();
+        let code = tree.pane_mut(2).unwrap();
+        for (index, label) in ["one", "two"].into_iter().enumerate() {
+            let content = ContentId(index as u64);
+            let label = label.to_string();
+            code.add_tab(index, Tab { content, label });
+        }
+        let keys = vec![("pane.next_tab".to_string(), Chord::parse("alt+n"))];
+        let steps = vec![
+            (0, vec![]),
+            (1, click(px(10, 10), 1)),
+            (2, vec![]),
+            (3, click(px(70, 30), 3)),
+            (4, vec![]),
+            (5, click(px(52, 21), 5)),
+            (6, vec![]),
+            (7, vec![chord("alt+n")]),
+            (8, vec![]),
+        ];
+        let changed = changes(&mut tree, &keys, steps);
+        assert_eq!(changed.iter().filter(|&&changed| changed).count(), 4);
+        assert_eq!(tree.focused, 2);
+        assert_eq!(tree.pane(2).unwrap().shown, 1);
+    }
+
+    /// Whether each build of `steps` set `changed`.
+    fn changes(
+        tree: &mut PaneTree,
+        keys: &[(String, Option<Chord>)],
+        steps: Vec<(u64, Vec<Event>)>,
+    ) -> Vec<bool> {
+        let mut changed = Vec::new();
+        frames(WINDOW, steps, |ui| {
+            ui.set_chords(keys.to_vec());
+            changed.push(ui.panes(tree, content).changed);
+        });
+        changed
+    }
+
+    #[test]
+    fn a_float_and_an_unfloat_made_by_the_app_between_frames_each_set_changed() {
+        let mut tree = three_anchors();
+        let mut changed = Vec::new();
+        frames(WINDOW, (0..5).map(|i| (i, vec![])).collect(), |ui| {
+            match ui.now_ms {
+                1 => tree.float(1, 40, 20),
+                3 => tree.unfloat(),
+                _ => {}
+            }
+            changed.push((ui.now_ms, ui.panes(&mut tree, content).changed));
+        });
+        changed.dedup_by_key(|(now_ms, _)| *now_ms);
+        let changed: Vec<bool> = changed.iter().map(|&(_, changed)| changed).collect();
+        assert_eq!(changed, [false, true, false, true, false]);
+    }
+
+    #[test]
+    fn a_click_that_changes_nothing_leaves_changed_unset() {
+        let mut tree = three_anchors();
+        let steps = vec![(0, vec![]), (1, click(px(70, 10), 1)), (2, vec![])];
+        let (_, signals) = run(&mut tree, steps);
+        assert!(signals.iter().all(|signal| !signal.changed));
+    }
+
+    #[test]
+    fn leaving_pane_close_out_hides_it_from_the_palette_and_chords_but_not_from_the_x() {
+        let keys = vec![("pane.close".to_string(), Chord::parse("alt+w"))];
+        for declared in [true, false] {
+            let mut tree = three_anchors();
+            let steps = vec![
+                (0, vec![]),
+                (1, vec![chord("alt+w")]),
+                (2, vec![]),
+                (3, vec![chord("ctrl+shift+p")]),
+            ];
+            let mut closed = Vec::new();
+            let frames = frames(WINDOW, steps, |ui| {
+                ui.set_chords(keys.clone());
+                ui.set_pane_close_command(declared);
+                closed.extend(ui.panes(&mut tree, content).close);
+            });
+            assert!(frames[3].shows("Zoom the pane"));
+            assert_eq!(frames[3].shows("Close the pane"), declared);
+            assert_eq!(closed, if declared { vec![1] } else { vec![] });
+        }
+        let mut tree = three_anchors();
+        let mut closed = Vec::new();
+        frames(WINDOW, with_bar(vec![click(px(46, 1), 51)]), |ui| {
+            ui.set_pane_close_command(false);
+            closed.extend(ui.panes(&mut tree, content).close);
+        });
+        assert_eq!(closed, [0]);
+    }
+
+    #[test]
+    fn a_steady_mark_colours_the_outline_in_place_of_cyan_and_the_last_mark_wins() {
+        let palette = Palette::default();
+        let mut tree = three_anchors();
+        let frames = frames(WINDOW, vec![(0, vec![]), (50, vec![])], |ui| {
+            let steady = Mark {
+                color: palette.red,
+                pulse: false,
+            };
+            let other = Mark {
+                color: palette.yellow,
+                ..steady
+            };
+            ui.mark_pane(1, steady);
+            ui.mark_pane(1, other);
+            ui.mark_pane(0, steady);
+            ui.panes(&mut tree, content);
+        });
+        assert!(has_rect(&frames[1], rect(502, 10, 493, 1), palette.yellow));
+        assert!(!has_rect(&frames[1], rect(502, 10, 493, 1), palette.cyan));
+        assert!(has_rect(&frames[1], rect(5, 10, 493, 1), palette.red));
+        assert!(has_rect(&frames[1], rect(502, 405, 493, 1), palette.muted));
+        assert_eq!(frames[1].requests.paint_at, None);
+    }
+
+    #[test]
+    fn a_pulsing_mark_fades_to_muted_and_back_and_asks_for_paints_only_while_marked() {
+        let palette = Palette::default();
+        let mut tree = three_anchors();
+        let steps = vec![(0, vec![]), (300, vec![]), (600, vec![]), (1200, vec![])];
+        let frames = frames(WINDOW, steps, |ui| {
+            if ui.now_ms() < 1200 {
+                let pulse = Mark {
+                    color: palette.red,
+                    pulse: true,
+                };
+                ui.mark_pane(0, pulse);
+            }
+            ui.panes(&mut tree, content);
+        });
+        let top = rect(5, 10, 493, 1);
+        let colour = |frame: &Frame| {
+            frame.scene.shapes.iter().find_map(|shape| match shape {
+                Shape::Rect { rect, color } if *rect == top => Some(*color),
+                _ => None,
+            })
+        };
+        assert_eq!(colour(&frames[0]), Some(palette.red));
+        let faded = mix(palette.red, palette.muted, 0.5);
+        let middle = colour(&frames[1]).unwrap();
+        assert!((0..3).all(|i| (middle[i] - faded[i]).abs() < 0.01));
+        let bottom = colour(&frames[2]).unwrap();
+        assert!((0..3).all(|i| (bottom[i] - palette.muted[i]).abs() < 0.01));
+        assert_eq!(frames[0].requests.paint_at, Some(PULSE_STEP_MS));
+        assert_eq!(colour(&frames[3]), Some(palette.muted));
+        assert_eq!(frames[3].requests.paint_at, None);
+    }
+
+    fn floated() -> PaneTree {
+        let mut tree = three_anchors();
+        tree.float(1, 40, 20);
+        tree
+    }
+
+    #[test]
+    fn a_floated_pane_is_built_centred_over_the_split_and_its_slot_shows_only_its_name() {
+        let mut tree = floated();
+        let mut builds = Vec::new();
+        let steps = vec![(0, vec![]), (1, vec![])];
+        let frames = frames(WINDOW, steps, |ui| {
+            builds.clear();
+            ui.panes(&mut tree, |ui, pane, part| {
+                builds.push((pane.id, part));
+                content(ui, pane, part);
+            });
+        });
+        builds.sort_by_key(|(id, _)| *id);
+        let content = PanePart::Content;
+        assert_eq!(builds, [(0, content), (1, content), (2, content)]);
+        let frame = &frames[1];
+        let at = frame.rect_of("terminal content");
+        assert_eq!((at.x, at.y), (310, 220));
+        assert_eq!(frame.rects_of("terminal content").len(), 1);
+        assert!(drawn(frame, "terminal"));
+        let palette = Palette::default();
+        assert!(has_rect(frame, rect(302, 205, 396, 1), palette.cyan));
+        assert!(has_rect(frame, rect(502, 10, 493, 1), palette.cyan));
+    }
+
+    #[test]
+    fn a_press_over_the_floated_pane_focuses_it_and_so_does_one_on_its_slot() {
+        let mut tree = floated();
+        tree.focused = 0;
+        let steps = vec![(0, vec![]), (1, click(px(40, 15), 1))];
+        run(&mut tree, steps);
+        assert_eq!(tree.focused, 1);
+        tree.focused = 0;
+        let steps = vec![(0, vec![]), (1, click(px(80, 5), 1))];
+        run(&mut tree, steps);
+        assert_eq!(tree.focused, 1);
+    }
+
+    #[test]
+    fn a_pane_drag_that_starts_on_the_floated_pane_moves_nothing() {
+        let mut tree = floated();
+        let before = rects(&tree);
+        let then = vec![
+            vec![press(px(40, 11), 51)],
+            vec![move_to(px(80, 30))],
+            vec![release(px(80, 30), 53)],
+        ];
+        run(&mut tree, with_bar(then));
+        assert_eq!(rects(&tree), before);
+    }
+
+    #[test]
+    fn a_wheel_or_pinch_on_the_floated_panes_frame_stops_there_and_a_wheel_on_its_content_reaches_it()
+     {
+        let mut tree = floated();
+        let mut chat = crate::surface::Surface::new();
+        let edge = px(30, 15);
+        let pinch = Event::Pinch {
+            at: edge,
+            scale: 2.0,
+        };
+        let steps = vec![
+            (0, vec![]),
+            (1, vec![crate::ui::test::wheel(edge, 1.0), pinch]),
+            (2, vec![crate::ui::test::wheel(px(40, 15), 1.0)]),
+        ];
+        let mut under = Vec::new();
+        let frames = frames(WINDOW, steps, |ui| {
+            ui.panes(&mut tree, |ui, pane, part| {
+                if part != PanePart::Content {
+                    return;
+                }
+                if pane.id == 0 {
+                    let signal = ui.surface(&mut chat).signal;
+                    under.push((signal.scrolled, signal.pinched));
+                    return;
+                }
+                let text = format!("{} list", pane.name);
+                let list = Spec {
+                    id: ui.id(&text),
+                    width: Length::Fill(1),
+                    height: Length::Fill(1),
+                    scroll: true,
+                    text: &text,
+                    ..Spec::default()
+                };
+                ui.leaf(list);
+            });
+        });
+        assert!(under.iter().all(|&seen| seen == ((0.0, 0.0), None)));
+        assert_eq!(frames[1].signal_of("terminal list").scrolled, (0.0, 0.0));
+        assert_eq!(frames[2].signal_of("terminal list").scrolled, (0.0, 1.0));
+    }
+
+    #[test]
+    fn the_focus_commands_skip_the_floated_pane_and_zooming_it_unfloats_it_and_sets_changed() {
+        let keys = vec![
+            ("pane.focus_up".to_string(), Chord::parse("alt+k")),
+            ("pane.zoom".to_string(), Chord::parse("alt+m")),
+        ];
+        let mut tree = floated();
+        tree.focused = 2;
+        let steps = vec![(0, vec![]), (1, vec![chord("alt+k")])];
+        changes(&mut tree, &keys, steps);
+        assert_eq!(tree.focused, 0, "chat, not the floated terminal above");
+
+        tree.focused = 1;
+        let steps = vec![(0, vec![]), (1, vec![chord("alt+m")])];
+        let changed = changes(&mut tree, &keys, steps);
+        assert_eq!(tree.floating(), None);
+        assert_eq!(tree.zoom, Some(1));
+        assert!(changed.iter().any(|&changed| changed));
     }
 }

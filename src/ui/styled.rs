@@ -333,11 +333,7 @@ mod tests {
 
     #[test]
     fn the_wheel_scrolls_a_text_view_by_three_lines_a_notch() {
-        let wheel = Event::Scroll {
-            at: (10.0, 10.0),
-            rows: 1.0,
-            columns: 0.0,
-        };
+        let wheel = crate::ui::test::wheel((10.0, 10.0), 1.0);
         let mut visible = Vec::new();
         frames(WINDOW, vec![(0, vec![]), (1, vec![wheel])], |ui| {
             visible.push(numbered(ui, 20, Length::Cells(4)).visible);

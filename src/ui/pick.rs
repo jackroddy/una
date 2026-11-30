@@ -1451,11 +1451,7 @@ mod tests {
     }
 
     fn wheel(at: (f64, f64), rows: f64) -> Vec<Event> {
-        vec![Event::Scroll {
-            at,
-            rows,
-            columns: 0.0,
-        }]
+        vec![crate::ui::test::wheel(at, rows)]
     }
 
     /// A folder `here` in a scratch folder holding `x1`, and the scratch

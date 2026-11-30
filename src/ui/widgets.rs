@@ -1142,11 +1142,7 @@ mod tests {
     fn the_wheel_scrolls_a_list() {
         let mut firsts = Vec::new();
         let mut selected = 0;
-        let wheel = Event::Scroll {
-            at: (50.0, 50.0),
-            rows: 1.0,
-            columns: 0.0,
-        };
+        let wheel = crate::ui::test::wheel((50.0, 50.0), 1.0);
         frames(
             WINDOW,
             vec![(0, vec![]), (1, vec![]), (2, vec![wheel])],

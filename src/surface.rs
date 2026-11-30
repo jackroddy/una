@@ -315,6 +315,7 @@ pub struct Surface {
     number: u64,
     asked: Arc<Mutex<Asked>>,
     cursor: Option<Cursor>,
+    raw_keys: bool,
 }
 
 /// What the app last asked of a surface.
@@ -329,6 +330,9 @@ pub(crate) struct Asked {
     /// The part of the buffer that fills the pane, as x, y, width and
     /// height in buffer pixels.
     pub view: Option<[f64; 4]>,
+
+    /// What runs when the compositor next asks for the pane's frame.
+    pub on_frame: Vec<Box<dyn FnOnce() + Send>>,
 }
 
 impl Default for Surface {
@@ -343,6 +347,7 @@ impl Surface {
             number: NEXT_NUMBER.fetch_add(1, Ordering::Relaxed),
             asked: Arc::default(),
             cursor: Some(Cursor::Default),
+            raw_keys: false,
         }
     }
 
@@ -405,6 +410,29 @@ impl Surface {
         self.cursor
     }
 
+    /// Gives the pane every key press and release while it has focus,
+    /// Tab included, from the next frame on, and makes no repeats for it.
+    /// A chord with Ctrl, Alt or Super bound to a command still runs the
+    /// command, repeats included, and the pane gets none of its keys.
+    pub fn set_raw_keys(&mut self, raw: bool) {
+        self.raw_keys = raw;
+    }
+
+    pub(crate) fn raw_keys(&self) -> bool {
+        self.raw_keys
+    }
+
+    /// Runs `done` once, when the compositor asks for the pane's next
+    /// frame. una asks at the next frame it paints with the pane in the
+    /// build, whether or not a buffer was presented, so an app that calls
+    /// this from another thread wakes the window with `Waker::wake`. While
+    /// the pane has no buffer, the window's next frame stands in for the
+    /// pane's. A pane not in the build, or clipped out of view with a
+    /// buffer, is never asked, and `done` waits until it shows.
+    pub fn on_frame(&mut self, done: impl FnOnce() + Send + 'static) {
+        lock(&self.asked).on_frame.push(Box::new(done));
+    }
+
     pub(crate) fn number(&self) -> u64 {
         self.number
     }
@@ -463,6 +491,10 @@ pub(crate) struct SurfaceFrame {
 
     /// A buffer presented since the last frame.
     pub presented: Option<Presented>,
+
+    /// What the app asked of the surface, for the `on_frame` callbacks
+    /// waiting.
+    pub asked: Arc<Mutex<Asked>>,
 }
 
 /// The step a pane's surface is placed and sized in at `scale` 120ths, as

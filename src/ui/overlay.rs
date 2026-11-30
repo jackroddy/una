@@ -1174,11 +1174,7 @@ mod tests {
             width: 400,
             height: 300,
         };
-        let wheel = Event::Scroll {
-            at: (150.0, 150.0),
-            rows: 1.0,
-            columns: 0.0,
-        };
+        let wheel = crate::ui::test::wheel((150.0, 150.0), 1.0);
         let steps = vec![(0, vec![]), (1, vec![]), (2, vec![wheel])];
         let (frames, _, rects) = run_menu(window, AT, &entries, steps);
         assert_eq!(rects[1].map(|rect| (rect.y, rect.height)), Some((0, 300)));

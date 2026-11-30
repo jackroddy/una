@@ -10,11 +10,11 @@ use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
-    self, KeyboardHandler, Keysym, Modifiers, RawModifiers,
+    self, KeyboardHandler, Keysym, Modifiers, RawModifiers, RepeatInfo,
 };
 use smithay_client_toolkit::seat::pointer::{
-    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon, PointerEvent, PointerEventKind, PointerHandler,
-    ThemeSpec, ThemedPointer,
+    AxisScroll, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon, PointerEvent, PointerEventKind,
+    PointerHandler, ThemeSpec, ThemedPointer,
 };
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
@@ -28,7 +28,7 @@ use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_han
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_keyboard::WlKeyboard;
 use wayland_client::protocol::wl_output::{Transform, WlOutput};
-use wayland_client::protocol::wl_pointer::WlPointer;
+use wayland_client::protocol::wl_pointer::{AxisRelativeDirection, AxisSource, WlPointer};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Proxy, QueueHandle};
@@ -58,7 +58,7 @@ use text_input::TextInput;
 
 use crate::app::Error;
 use crate::grid::Rect;
-use crate::input::{Button, Cursor, Event, Key, KeyEvent, Mods};
+use crate::input::{Button, Cursor, Event, Key, KeyEvent, KeyRepeat, Locks, Mods, ScrollSource};
 use crate::ui::SelectionOffer;
 
 /// The logical size a window has until the compositor gives it one.
@@ -110,6 +110,7 @@ pub(crate) struct Window {
     /// The keymap's active layout.
     layout: u32,
     mods: Mods,
+    locks: Locks,
     pointer: Option<ThemedPointer>,
     held: Held,
     pinches: Pinches,
@@ -187,6 +188,7 @@ impl Window {
             keymap: None,
             layout: 0,
             mods: Mods::default(),
+            locks: Locks::default(),
             pointer: None,
             held: Held::default(),
             pinches,
@@ -528,6 +530,56 @@ fn notches(distance: f64, discrete: i32, value120: i32) -> f64 {
     }
 }
 
+/// The scroll of one pointer frame at `at`, or `None` for a frame with
+/// neither travel nor a stop.
+fn scroll(
+    at: (f64, f64),
+    horizontal: AxisScroll,
+    vertical: AxisScroll,
+    source: Option<AxisSource>,
+    scale: u32,
+) -> Option<Event> {
+    let rows = notches(vertical.absolute, vertical.discrete, vertical.value120);
+    let columns = notches(
+        horizontal.absolute,
+        horizontal.discrete,
+        horizontal.value120,
+    );
+    let stop = (horizontal.stop, vertical.stop);
+    if rows == 0.0 && columns == 0.0 && !stop.0 && !stop.1 {
+        return None;
+    }
+
+    // a compositor before version 8 of wl_pointer sends whole notches
+    // and no value120
+    let steps = |axis: AxisScroll| match axis.value120 {
+        0 => axis.discrete * 120,
+        value120 => value120,
+    };
+    let steps = (steps(horizontal), steps(vertical));
+    let source = match source {
+        Some(AxisSource::Wheel) => ScrollSource::Wheel,
+        Some(AxisSource::Finger) => ScrollSource::Finger,
+        Some(AxisSource::WheelTilt) => ScrollSource::WheelTilt,
+        Some(_) => ScrollSource::Continuous,
+        None if steps != (0, 0) => ScrollSource::Wheel,
+        None => ScrollSource::Continuous,
+    };
+    let inverted = [horizontal, vertical]
+        .iter()
+        .any(|axis| axis.relative_direction == Some(AxisRelativeDirection::Inverted));
+    Some(Event::Scroll {
+        at,
+        rows,
+        columns,
+        source,
+        steps,
+        distance: physical_at((horizontal.absolute, vertical.absolute), scale),
+        stop,
+        inverted,
+    })
+}
+
 fn button(code: u32) -> Button {
     match code {
         BTN_LEFT => Button::Left,
@@ -778,8 +830,11 @@ impl CompositorHandler for Window {
     ) {
     }
 
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
         self.pacing.waiting = false;
+        if surface == self.window.wl_surface() {
+            self.window_frame_done();
+        }
     }
 
     fn surface_enter(
@@ -925,11 +980,12 @@ impl KeyboardHandler for Window {
         _: &WlKeyboard,
         _: &WlSurface,
         serial: u32,
-        _: &[u32],
+        held: &[u32],
         _: &[Keysym],
     ) {
         self.selections.serial = Some(serial);
         self.push(Event::Focus(true));
+        self.push(Event::KeysHeld(held.to_vec()));
     }
 
     fn leave(
@@ -999,6 +1055,31 @@ impl KeyboardHandler for Window {
             self.mods = mods;
             self.push(Event::Mods(mods));
         }
+        let locks = Locks {
+            caps: modifiers.caps_lock,
+            num: modifiers.num_lock,
+        };
+        if locks != self.locks {
+            self.locks = locks;
+            self.push(Event::Locks(locks));
+        }
+    }
+
+    fn update_repeat_info(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        info: RepeatInfo,
+    ) {
+        let repeat = match info {
+            RepeatInfo::Repeat { rate, delay } => Some(KeyRepeat {
+                rate: rate.get(),
+                delay_ms: delay,
+            }),
+            RepeatInfo::Disable => None,
+        };
+        self.push(Event::KeyRepeat(repeat));
     }
 
     fn update_keymap(
@@ -1064,16 +1145,11 @@ impl PointerHandler for Window {
                 PointerEventKind::Axis {
                     horizontal,
                     vertical,
+                    source,
                     ..
                 } => {
-                    let rows = notches(vertical.absolute, vertical.discrete, vertical.value120);
-                    let columns = notches(
-                        horizontal.absolute,
-                        horizontal.discrete,
-                        horizontal.value120,
-                    );
-                    if rows != 0.0 || columns != 0.0 {
-                        self.push(Event::Scroll { at, rows, columns });
+                    if let Some(event) = scroll(at, horizontal, vertical, source, self.scale) {
+                        self.push(event);
                     }
                 }
             }
@@ -1212,6 +1288,81 @@ mod tests {
         assert_eq!(physical_at((10.0, 20.5), ONE), (10.0, 20.5));
         assert_eq!(physical_at((10.0, 20.0), 180), (15.0, 30.0));
         assert_eq!(physical_at((3.0, 0.5), 240), (6.0, 1.0));
+    }
+
+    #[test]
+    fn a_frame_with_only_a_stop_is_a_scroll_with_no_travel() {
+        let stopped = AxisScroll {
+            stop: true,
+            ..AxisScroll::default()
+        };
+        let event = scroll(
+            (5.0, 6.0),
+            AxisScroll::default(),
+            stopped,
+            Some(AxisSource::Finger),
+            ONE,
+        );
+        let Some(Event::Scroll {
+            rows,
+            columns,
+            source,
+            stop,
+            ..
+        }) = event
+        else {
+            panic!("no scroll: {event:?}");
+        };
+        assert_eq!((rows, columns), (0.0, 0.0));
+        assert_eq!(source, ScrollSource::Finger);
+        assert_eq!(stop, (false, true));
+        let none = AxisScroll::default();
+        assert_eq!(scroll((5.0, 6.0), none, none, None, ONE), None);
+    }
+
+    #[test]
+    fn a_scroll_carries_its_steps_its_distance_in_pixels_and_its_direction() {
+        let vertical = AxisScroll {
+            absolute: 10.0,
+            value120: 60,
+            relative_direction: Some(AxisRelativeDirection::Inverted),
+            ..AxisScroll::default()
+        };
+        let horizontal = AxisScroll {
+            absolute: -4.0,
+            discrete: -1,
+            ..AxisScroll::default()
+        };
+        let event = scroll((0.0, 0.0), horizontal, vertical, None, 180).unwrap();
+        let expected = Event::Scroll {
+            at: (0.0, 0.0),
+            rows: 0.5,
+            columns: -1.0,
+            source: ScrollSource::Wheel,
+            steps: (-120, 60),
+            distance: (-6.0, 15.0),
+            stop: (false, false),
+            inverted: true,
+        };
+        assert_eq!(event, expected);
+    }
+
+    #[test]
+    fn a_scroll_without_steps_or_a_named_source_is_continuous() {
+        let vertical = AxisScroll {
+            absolute: 3.0,
+            ..AxisScroll::default()
+        };
+        let event = scroll((0.0, 0.0), AxisScroll::default(), vertical, None, ONE);
+        assert!(matches!(
+            event,
+            Some(Event::Scroll {
+                source: ScrollSource::Continuous,
+                steps: (0, 0),
+                inverted: false,
+                ..
+            })
+        ));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use una::{CellRect, ContentId, PanePart, PaneTree, Tab};
+use una::{CellRect, ContentId, Event, Key, Mark, PanePart, PaneTree, Tab};
 
 fn main() {
     let app = una::App::new("panes").unwrap();
@@ -16,6 +16,26 @@ fn main() {
         );
     }
     app.run(|ui| {
+        let pressed = (ui.events().iter()).any(|event| {
+            matches!(event, Event::Key(key) if key.pressed && !key.repeat && key.key == Key::Char('f'))
+        });
+        if pressed {
+            match tree.floating() {
+                Some(_) => tree.unfloat(),
+                None => tree.float(tree.focused, 40, 12),
+            }
+        }
+        let palette = ui.palette();
+        let steady = Mark {
+            color: palette.yellow,
+            pulse: false,
+        };
+        let pulse = Mark {
+            color: palette.red,
+            pulse: true,
+        };
+        ui.mark_pane(0, steady);
+        ui.mark_pane(right, pulse);
         let signal = ui.panes(&mut tree, |ui, pane, part| match part {
             PanePart::Bar => {}
             PanePart::Content => {
