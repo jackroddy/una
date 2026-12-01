@@ -9,6 +9,8 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-30
+
 ### Added
 
 - `Ui::refresh_millihertz`, the refresh rate in millihertz of the output the window shows on, or `None` until the compositor says which output that is. On several outputs it is the highest of their rates. una builds a frame when the window enters or leaves an output or that output changes.
@@ -137,6 +139,7 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 - The crate, with no functionality yet.
 
-[Unreleased]: https://github.com/jackroddy/una/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jackroddy/una/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jackroddy/una/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jackroddy/una/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jackroddy/una/releases/tag/v0.1.0
